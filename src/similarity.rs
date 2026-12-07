@@ -460,14 +460,14 @@ impl Manager {
         Ok(())
     }
 
-    pub async fn query_for_track(&self, track_id: i64) -> Result<QueryVector> {
+    pub async fn query_for_tracks(&self, track_ids: &[i64], cached: Vec<PathBuf>) -> Result<QueryVector> {
         anyhow::ensure!(self.enabled(), "similarity search is disabled");
         let profile_id = read(&self.index)
             .profile_id
             .clone()
             .context("no similarity profile is ready yet")?;
         let pool = self.pool().await?;
-        let row = sqlx::query(
+        let rows = sqlx::query(
             "SELECT e.dimensions, e.vector, c.content_id
                FROM furumusic__track_embedding e
                JOIN furumusic__track t ON t.id = e.track_id
@@ -475,23 +475,35 @@ impl Manager {
                JOIN furumusic__media_file m ON m.id = t.audio_file_id
                LEFT JOIN furumusic__federation_content_id_cache c
                  ON c.media_file_id = m.id AND c.sha256_hash = m.sha256_hash
-              WHERE e.track_id = $1 AND e.profile_id = $2
+              WHERE e.track_id = ANY($1) AND e.profile_id = $2
                 AND e.source_sha256 = m.sha256_hash
                 AND t.is_hidden = FALSE AND r.is_hidden = FALSE",
         )
-        .bind(track_id)
+        .bind(track_ids)
         .bind(&profile_id)
-        .fetch_optional(&pool)
-        .await?
-        .context("this track has not been processed yet")?;
-        let dimensions: i32 = row.get(0);
-        let bytes: Vec<u8> = row.get(1);
-        let source_content_id: Option<String> = row.get(2);
-        Ok(QueryVector {
-            profile_id,
-            vector: embedding_from_bytes(dimensions, &bytes)?,
-            source_content_id,
-        })
+        .fetch_all(&pool)
+        .await?;
+        anyhow::ensure!(rows.len() == track_ids.len(), "one or more selected tracks have not been analyzed yet");
+        let mut vectors = Vec::with_capacity(rows.len());
+        let source_content_id = if cached.is_empty() && rows.len() == 1 { rows[0].get(2) } else { None };
+        for row in rows {
+            let bytes: Vec<u8> = row.get(1);
+            vectors.push(embedding_from_bytes(row.get(0), &bytes)?);
+        }
+        if !cached.is_empty() {
+            let model = lock(&self.model).as_ref().filter(|(id,_)|id == &profile_id)
+                .map(|(_,model)|Arc::clone(model)).context("similarity model is not ready")?;
+            let additional = tokio::task::spawn_blocking(move || -> Result<Vec<Vec<f32>>> {
+                cached.into_iter().map(|path| {
+                    let duration=Decoder::try_from(File::open(&path)?)?.total_duration()
+                        .context("could not read seed duration")?.as_secs_f64();
+                    embed_track(&model,&path,duration)
+                }).collect()
+            }).await??;
+            vectors.extend(additional);
+        }
+        let vector = mean_query_vector(vectors)?;
+        Ok(QueryVector { profile_id, vector, source_content_id })
     }
 
     pub fn rank_vector(
@@ -1454,6 +1466,21 @@ fn normalize(vector: &mut [f32]) -> Result<()> {
     Ok(())
 }
 
+fn mean_query_vector(vectors: Vec<Vec<f32>>) -> Result<Vec<f32>> {
+    let mut vectors = vectors.into_iter();
+    let mut sum = vectors.next().context("missing seed vector")?;
+    normalize(&mut sum)?;
+    for mut vector in vectors {
+        anyhow::ensure!(sum.len() == vector.len(), "incompatible seed dimensions");
+        normalize(&mut vector)?;
+        for (total, component) in sum.iter_mut().zip(vector) {
+            *total += component;
+        }
+    }
+    normalize(&mut sum)?;
+    Ok(sum)
+}
+
 fn dot(left: &[f32], right: &[f32]) -> f32 {
     left.iter().zip(right).map(|(a, b)| a * b).sum()
 }
@@ -1497,6 +1524,13 @@ fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn equally_weighted_radio_seeds() {
+        let v = super::mean_query_vector(vec![vec![100.0,0.0],vec![0.0,0.5]]).unwrap();
+        assert!((v[0]-std::f32::consts::FRAC_1_SQRT_2).abs()<1e-5 && (v[1]-v[0]).abs()<1e-5);
+        assert!(super::mean_query_vector(vec![vec![1.0],vec![1.0,0.0]]).is_err());
+    }
+
     use super::*;
 
     #[test]

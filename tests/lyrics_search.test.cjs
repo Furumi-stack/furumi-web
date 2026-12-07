@@ -7,7 +7,7 @@ function setup(fetchImpl){
  const fields=scripts.slice(scripts.indexOf("        searchResults: null,"),scripts.indexOf("        searchLoading: false,",scripts.indexOf("        searchResults: null,")));
  const search=scripts.slice(scripts.indexOf('        async search(query, options = {}) {'),scripts.indexOf('        async searchSimilar('));
  const store=vm.runInNewContext('({'+fields+search+'})',context);
- Object.assign(store,{view:'artists',searchQuery:'snow',searchLoading:false,stopFederationSearch(){this.stopped=true;},startFederationSearch(){this.federationStarted=true;},_beginNavigation(hash){this.cancelPendingSearch();this.hash=hash;},_afterNavigation(){},applyFederationArtworkFallbacks(){},clearSearch(){this.cancelPendingSearch();this.searchQuery='';this.searchResults=null;}});
+ Object.assign(store,{view:'artists',searchQuery:'snow',searchLoading:false,stopFederationSearch(){this.stopped=true;},startFederationSearch(){this.federationStarted=true;},_beginNavigation(hash){this.cancelPendingSearch();this.hash=hash;},_scrollToTop(){},_afterNavigation(){},applyFederationArtworkFallbacks(){},clearSearch(){this.cancelPendingSearch();this.searchQuery='';this.searchResults=null;}});
  return {store,stores,runTimer:()=>timer?.(),delay:()=>delay};
 }
 test('mode-specific debounce and Enter cancel earlier scheduled searches',async()=>{

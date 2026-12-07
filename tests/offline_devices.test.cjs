@@ -4,7 +4,7 @@ const {test} = require('node:test');
 const vm = require('node:vm');
 
 const template = readFileSync(__dirname + '/../templates/player/scripts.html', 'utf8');
-const storesSource = template.slice(template.indexOf('    let playbackConnection'), template.indexOf("    Alpine.store('queue', {"));
+const storesSource = template.slice(template.indexOf('    let playbackConnection'), template.indexOf("    Alpine.store('library', {"));
 const offline = readFileSync(__dirname + '/../templates/player/offline_scripts.html', 'utf8');
 const applySource = offline.slice(offline.indexOf('        apply(mode)'), offline.indexOf('        async captureLibrary()'));
 
@@ -69,6 +69,77 @@ function setup(fetch) {
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('TUI volume percentages round-trip across devices and apply cubic gain once', () => {
+    const {stores:{player}, audio, mode} = setup(async () => ({ok:true}));
+    mode(false);
+    for (const percent of [0, 5, 25, 50, 95, 100]) {
+        player._applyRemotePlaybackState({volume:percent / 100});
+        assert.equal(player.volumeSliderPercent(), percent);
+        assert.equal(audio.volume, (percent / 100) ** 3);
+    }
+    const sent=[];
+    player._shouldSendRemote=()=>true;
+    player._sendRemote=(command,payload)=>sent.push([command,payload.volume]);
+    player.setVolume(.5);
+    player.wheelVolume({deltaY:-100,preventDefault(){}});
+    assert.deepEqual(sent.at(-1), ['set_volume', .55]);
+    assert.equal(audio.volume, .55 ** 3);
+    player.stepVolume(-1);
+    player.toggleMute();player.toggleMute();
+    assert.equal(player.volume, .5);
+    assert.equal(audio.volume, .125);
+});
+
+test('natural playback advances through adjacent and separated copies of a track', () => {
+    const {stores: {player, queue}, audio, mode} = setup(async () => ({ok:true}));
+    mode(false);
+    const tracks = [1, 1, 2, 1, 3].map(id => ({id, stream_url:'/audio/' + id}));
+    queue.playRelease(tracks, 0);
+    for (let index = 0; index < tracks.length; index++) {
+        assert.equal(queue.currentIndex, index);
+        assert.equal(player.currentTrack.id, tracks[index].id);
+        assert.equal(queue.displayItems().find(item => item.state === 'current').index, index);
+        assert.equal(player._buildStatePayload().queue_position, index);
+        audio.ended = true;
+        audio.dispatchEvent(new Event('ended'));
+    }
+    assert.equal(player.isPlaying, false);
+    assert.equal(audio.playCalls, tracks.length);
+});
+
+test('saving, restoring and syncing playback preserve the selected copy', async () => {
+    const track = {id:7, stream_url:'/audio/7'};
+    let savedState;
+    const {stores: {player, queue}, mode} = setup(async url => ({
+        ok:true, json:async () => url.endsWith('/state') ? savedState : [track, {...track}],
+    }));
+    mode(false);
+    queue.playRelease([track, {id:'pending'}, {...track}], 2);
+    savedState = player._buildStatePayload();
+    assert.deepEqual(Array.from(savedState.queue), [7, 7]);
+    assert.equal(savedState.queue_position, 1);
+    assert.equal(player._devicePlaybackStatePayload().index, 2);
+
+    queue.playFromIndex(0);
+    await player._restoreState();
+    assert.equal(queue.currentIndex, 1);
+    assert.equal(player.currentTrack, queue.tracks[1]);
+    queue.playFromIndex(0);
+    player._applyRemotePlaybackState({tracks:[track, track], track, index:1, paused:true});
+    assert.equal(queue.currentIndex, 1);
+});
+
+test('switching offline preserves the selected copy after unavailable tracks are removed', () => {
+    const {stores: {player, queue}, mode} = setup(async () => ({ok:true}));
+    mode(false);
+    const tracks = [1, 2, 1, 1].map(id => ({id, stream_url:'/audio/' + id}));
+    queue.playRelease(tracks, 2);
+    mode(true);
+    player.useOfflineCatalog([tracks[0]]);
+    assert.equal(queue.currentIndex, 1);
+    assert.equal(player._buildStatePayload(true).queue_position, 1);
+});
 
 for (const monitoring of [true, false]) test('a former remote controller stays silent offline, Jam monitoring ' + monitoring, async () => {
     const {stores, audio, mode} = setup(() => assert.fail('Unexpected network request'));

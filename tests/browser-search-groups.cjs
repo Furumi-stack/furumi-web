@@ -18,6 +18,21 @@ async function checkArtistPopularTracks(page) {
  const rows = section.locator('.artist-appearance-row');
  const toggle = section.locator('.artist-top-tracks-toggle');
  await rows.first().waitFor();
+ if(page.viewportSize().width<=390){
+  await page.evaluate(()=>{Alpine.store('library').currentArtist.name='ДлинноеИмяИсполнителяБезПробелов';});
+  const header=page.locator('.artist-header'),listen=header.locator('.artist-listen-action'),follow=header.locator('.artist-follow-action');
+  await listen.locator('span').evaluate(el=>el.textContent='Слушать');
+  for(const label of ['Подписаться','Вы подписаны']){
+   await follow.locator('span').evaluate((el,text)=>el.textContent=text,label);
+   const [play,sub,pin]=await Promise.all([listen,follow,header.locator('.collection-pin')].map(button=>button.boundingBox()));
+   assert.ok([play,sub,pin].every(box=>box && box.width>=48 && box.height>=48),'artist actions keep their touch targets');
+   assert.ok(Math.abs(play.y-sub.y)<=1 && Math.abs(play.y-pin.y)<=1,'all artist actions share one row');
+   assert.ok(play.x+play.width<=sub.x && sub.x+sub.width<=pin.x && pin.x+pin.width<=page.viewportSize().width);
+   assert.ok(await header.evaluate(el=>el.scrollWidth<=el.clientWidth));
+   assert.ok(await follow.locator('span').isVisible(),'follow state fits with its label');
+  }
+  await page.evaluate(()=>{Alpine.store('library').currentArtist.name='Noize MC';});
+ }
  assert.equal(await rows.count(), 5, 'collapsed artist preview counts unique titles');
  assert.equal(await rows.first().locator('.search-version-toggle span').textContent(), '2');
  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');

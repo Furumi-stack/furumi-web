@@ -1,4 +1,4 @@
-<div class="track-row playlist-track-row"
+<div x-pick-row="track" class="track-row playlist-track-row"
      :data-playlist-index="idx"
      :class="{ playing: $store.player.currentTrack && $store.player.currentTrack.id === track.id, editing: $store.playlists.isEditingCurrent(), dragging: $store.playlists._dragIdx === idx }"
      :draggable="$store.playlists.isEditingCurrent() && !!track.playlist_track_id"

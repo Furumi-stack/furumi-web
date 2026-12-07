@@ -1,17 +1,14 @@
     {% include "player/track_actions_menu.html" %}
+    {% include "player/artwork_viewer.html" %}
     <!-- Info Modal -->
     <template x-if="$store.info.modal">
-        <div class="modal-overlay" @click.self="$store.info.close()">
-            <div class="modal-box info-modal">
-                <div class="info-modal-head">
-                    <h3 x-text="$store.info.modal.title"></h3>
-                    <button class="mobile-list-action" @click="$store.info.close()" title="{{ t.player_close }}">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <line x1="18" y1="6" x2="6" y2="18"/>
-                            <line x1="6" y1="6" x2="18" y2="18"/>
-                        </svg>
-                    </button>
-                </div>
+        <dialog class="player-dialog" aria-labelledby="info-title" x-init="$nextTick(()=>$el.isConnected && $el.showModal())"
+                :class="{'info-closing':$store.info.closing}" @cancel.prevent="$store.info.dismiss()" @dismiss-player-dialog.stop="$store.info.dismiss()" @click.self="$store.info.dismiss()">
+            <div class="player-dialog-surface info-modal">
+                <header class="player-dialog-head info-modal-head">
+                    <h2 id="info-title" x-text="$store.info.modal.title"></h2>
+                    {% include "player/dialog_close.html" %}
+                </header>
                 <div class="info-actions" x-show="$store.info.modal.actions && $store.info.modal.actions.length">
                     <template x-for="(action, idx) in $store.info.modal.actions" :key="action.label + '-' + idx">
                         <button class="info-action-btn" type="button" @click.stop.prevent="$store.info.runAction(idx)" :disabled="action.busy === true">
@@ -19,37 +16,19 @@
                         </button>
                     </template>
                 </div>
-                <div class="info-modal-body">
+                <div class="info-modal-body" x-data="{get detailRows(){return $store.info.modal?.rows || []}, activateDetail(row){row.run()}, followDetail(){ $store.info.close() }}">
                     <template x-if="$store.info.modal.rows && $store.info.modal.rows.length">
-                        <table class="info-table">
-                            <tbody>
-                                <template x-for="(row, idx) in $store.info.modal.rows" :key="row.label + '-' + idx">
-                                    <tr>
-                                        <th x-text="row.label"></th>
-                                        <td>
-                                            <template x-if="typeof row.run === 'function'"><button class="info-link" type="button" @click="row.run()" x-text="row.value"></button></template>
-                                            <template x-if="row.links && row.links.length">
-                                                <div class="info-link-list">
-                                                    <template x-for="(link, idx) in row.links" :key="link.href + '-' + idx">
-                                                        <a :class="link.href && 'info-link'" :href="link.href"
-                                                           @click="if ($store.library.followsHere($event)) $store.info.close()"
-                                                           x-text="link.label"></a>
-                                                    </template>
-                                                </div>
-                                            </template>
-                                            <template x-if="(!row.links || !row.links.length) && !row.run">
-                                                <span x-text="row.value"></span>
-                                            </template>
-                                        </td>
-                                    </tr>
-                                </template>
-                            </tbody>
-                        </table>
+                        {% include "player/detail_table.html" %}
                     </template>
                     <pre class="info-modal-plain" x-show="!$store.info.modal.rows || !$store.info.modal.rows.length" x-text="$store.info.modal.body"></pre>
                 </div>
+                <div class="info-pager" x-show="$store.info.pages.length > 1">
+                    <button type="button" aria-label="{{ t.player_previous }}" :disabled="$store.info.page === 0" @click="$store.info.browse($store.info.pages,$store.info.page-1)">‹</button>
+                    <span aria-live="polite" x-text="($store.info.page+1) + ' / ' + $store.info.pages.length"></span>
+                    <button type="button" aria-label="{{ t.player_next }}" :disabled="$store.info.page+1 >= $store.info.pages.length" @click="$store.info.browse($store.info.pages,$store.info.page+1)">›</button>
+                </div>
             </div>
-        </div>
+        </dialog>
     </template>
 
     <!-- Create / Rename Playlist Modal -->
@@ -74,7 +53,7 @@
             <div class="modal-box">
                 <h3>{{ t.player_add_to_playlist }}</h3>
                 <div class="modal-playlist-list">
-                    <template x-for="pl in $store.playlists.list.filter(p => p.kind === 'user' && p.is_own)" :key="pl.id">
+                    <template x-for="pl in $store.playlists.list.filter(p => p.kind === 'user' && p.is_own && (!$store.playlists.picker?.destination || p.id === $store.playlists.picker.destination))" :key="pl.id">
                         <div class="modal-playlist-item" @click="$store.playlists.addToPicked(pl.id)">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
                             <span x-text="pl.title"></span>

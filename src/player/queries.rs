@@ -56,9 +56,34 @@ pub(super) struct ReorderPlaylistRequest {
     pub(super) playlist_track_ids: Vec<i64>,
 }
 
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum TrackReference {
+    Local(i64),
+    Cached(CachedTrack),
+}
+
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+pub(super) struct CachedTrack {
+    pub cache: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artists: Vec<String>,
+    #[serde(default)]
+    pub duration: f64,
+    #[serde(default)]
+    pub mime: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct SelectedTracksRequest {
+    pub track_ids: Vec<TrackReference>,
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct CreateShareRequest {
-    pub(super) track_ids: Vec<i64>,
+    pub(super) track_ids: Vec<TrackReference>,
     pub(super) title: Option<String>,
 }
 

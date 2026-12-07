@@ -1,0 +1,20 @@
+<dialog id="player-cover-preview" class="player-dialog artwork-viewer" aria-labelledby="artwork-track-title"
+        x-data="artworkViewer" @open-player-artwork.window="open()" @cancel.prevent="close()"
+        @dismiss-player-dialog.stop="close()" @click.self="close()" @keydown.space.stop
+        :class="{'is-closing':closing}" x-effect="if (visible && !track) close(true)">
+    <div class="player-dialog-surface artwork-surface">
+        <div class="artwork-close">{% include "player/dialog_close.html" %}</div>
+        <template x-if="visible && track">
+            <article>
+                <template x-if="track.cover_url && failedCover!==track.cover_url">
+                    <figure class="artwork-stage">
+                        <img x-artwork="coverVariantUrl(track.cover_url,'large')" alt=""
+                             @error="failedImage($el)">
+                    </figure>
+                </template>
+                <header class="artwork-title"><h2 id="artwork-track-title" x-text="track.title"></h2></header>
+                <div class="artwork-details">{% include "player/detail_table.html" %}</div>
+            </article>
+        </template>
+    </div>
+</dialog>

@@ -30,16 +30,22 @@ const text=Array.from({length:24},(_,i)=>`[00:${String(i*2).padStart(2,'0')}.00]
    });
    await page.goto('http://lyrics-ui.test/');
    await page.waitForFunction(()=>window.Alpine?.store('lyrics')&&Alpine.store('player'));
-   await page.evaluate(t=>{Alpine.store('player').currentTrack=t;Alpine.store('player').currentTime=0;},track);
-   if(viewport.width<700) await page.evaluate(()=>Alpine.store('mobile').playerExpanded=true);
+   await page.evaluate(t=>{Alpine.store('player').currentTrack=t;Alpine.store('player').currentTime=30;},track);
+   if(viewport.width<700) {
+    await page.evaluate(()=>Alpine.store('mobile').playerExpanded=true);
+    await page.waitForFunction(()=>document.querySelector('.player-caption span')?.textContent==='Line 16 of the song');
+   }
    await page.locator('.lyrics-toggle:visible').first().click();
    await page.waitForSelector('.lyrics-line').catch(async error=>{console.error({viewport,errors,state:await page.evaluate(()=>({visible:Alpine.store('lyrics').visible,loading:Alpine.store('lyrics').loading,error:Alpine.store('lyrics').error,track:Alpine.store('lyrics').track,versions:Alpine.store('lyrics').versions,lines:Alpine.store('lyrics').lines}))});await page.screenshot({path:'target/lyrics-error.png'});throw error;});
    assert.equal(await page.locator('.lyrics-fullscreen').count(),1);
    assert.equal(await page.locator('.lyrics-line').count(),24);
    assert.equal(await page.locator('.lyrics-line img').count(),0,'lyrics are text, never HTML');
-   await page.evaluate(()=>Alpine.store('player').currentTime=30);
    await page.waitForFunction(()=>document.querySelector('.lyrics-line.active')?.textContent==='Line 16 of the song');
    await page.waitForFunction(()=>document.querySelector('.lyrics-scroll').scrollTop>100);
+   assert.ok(await page.locator('.lyrics-line.active').evaluate(el=>{
+    const box=el.getBoundingClientRect(),scroll=el.closest('.lyrics-scroll').getBoundingClientRect();
+    return box.top>=scroll.top&&box.bottom<=scroll.bottom;
+   }),'opening midway brings the active line into view while paused');
    await page.screenshot({path:`target/lyrics-${viewport.width}.png`,fullPage:true});
    const bounds=await page.locator('.lyrics-dialog').boundingBox();
    assert.equal(Math.round(bounds.width),viewport.width);assert.equal(Math.round(bounds.height),viewport.height);

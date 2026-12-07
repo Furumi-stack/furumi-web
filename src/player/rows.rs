@@ -96,6 +96,8 @@ pub(super) struct PlaylistInfoRow {
 
 #[derive(sqlx::FromRow)]
 pub(super) struct PlaylistTrackRow {
+    #[sqlx(default)]
+    pub(super) playlist_position: Option<i32>,
     pub(super) playlist_track_id: Option<i64>,
     pub(super) id: i64,
     pub(super) title: String,

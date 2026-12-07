@@ -109,7 +109,7 @@
                             <span x-text="listens.date(listens.chart[listens.chart.length-1].day)"></span>
                         </div>
                     </section>
-                    <section class="listening-panel listening-rank-panel" x-show="listens.overview.plays">
+                    <section x-pick-list class="listening-panel listening-rank-panel" x-show="listens.overview.plays">
                         <h2 x-text="listens.text('top')"></h2>
                         <div class="listening-rank-kinds" role="group" :aria-label="listens.text('rankBy')">
                             <template x-for="kind in ['artists','tracks','releases']" :key="kind">
@@ -118,9 +118,10 @@
                         </div>
                         <p class="listening-notice" role="status" x-show="listens.rankedKind !== listens.kind" x-text="listens.text('loading')"></p>
                         <p class="listening-notice" x-show="listens.rankedKind === listens.kind && !listens.overview.ranking.length" x-text="listens.text('emptyRank')"></p>
+                        <template x-if="listens.kind === 'tracks'">{% include "player/selection_toolbar.html" %}</template>
                         <ol class="listening-ranks">
                             <template x-for="(item,index) in (listens.rankedKind === listens.kind ? listens.overview.ranking : [])" :key="index">
-                                <li><span class="listening-rank-no" aria-hidden="true" x-text="index+1"></span>
+                                <li x-pick-row.history="listens.kind === 'tracks' ? item : null"><span class="listening-rank-no" aria-hidden="true" x-text="index+1"></span>
                                     <div class="listening-rank-art" :class="{round:listens.kind === 'artists'}">
                                         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/></svg>
                                         <template x-if="item.cover_url"><img x-artwork="item.cover_url" alt="" loading="lazy"
@@ -144,7 +145,8 @@
             </div>
         </template>
         <template x-if="listens.tab === 'history' && listens.history && !listens.loading && !listens.error">
-            <div>
+            <div x-pick-list>
+                {% include "player/selection_toolbar.html" %}
                 <p class="listening-notice" x-show="!listens.groups.length"
                    x-text="listens.text(listens.day ? 'emptyDay' : 'emptyHistory')"></p>
                 <template x-for="group in listens.groups" :key="group.day">
@@ -154,7 +156,7 @@
                         </h2>
                         <ul>
                             <template x-for="item in group.items" :key="item.id">
-                                <li class="listening-history-row">
+                                <li class="listening-history-row" x-pick-row.history="item">
                                     <time :datetime="new Date(item.started_at_ms).toISOString()" x-text="listens.clock(item.started_at_ms)"></time>
                                     <button class="listening-play-art" @click="listens.play(item)"
                                             :aria-label="listens.text('play') + ' ' + item.title">

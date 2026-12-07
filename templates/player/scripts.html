@@ -245,6 +245,15 @@ function formatTime(seconds) {
     return m + ':' + (sec < 10 ? '0' : '') + sec;
 }
 
+function selectionReference(track) {
+    const id=Number(track?.id ?? track);
+    if (Number.isSafeInteger(id) && id>0) return id;
+    const cache=String(track?.content_id || track).replace(/^b3:/,'');
+    if (!/^[a-f0-9]{64}$/i.test(cache)) return null;
+    return {cache,title:track?.title || '',artists:(track?.artists || []).map(a=>a.name).filter(Boolean),
+        duration:Number(track?.duration_seconds) || 0};
+}
+
 function coverVariantUrl(url, variant) {
     if (!url) return url;
     return url.replace(/^(\/api\/player\/cover\/\d+\/)(?:small|medium|large)(?=[?#]|$)/, '$1' + variant);
@@ -272,41 +281,44 @@ document.addEventListener('mousedown', event => {
 });
 
 document.addEventListener('alpine:init', () => {
-    Alpine.data('playerCoverPreview', () => ({
-        visible: false,
-        pinned: false,
-        leaveTimer: null,
-        get artwork() { return Alpine.store('player').currentTrack?.cover_url; },
-        hover(event) {
-            if (!this.artwork || event.pointerType !== 'mouse') return;
-            clearTimeout(this.leaveTimer);
-            this.visible = true;
+    Alpine.data('artworkViewer', () => ({
+        visible:false, closing:false, timer:null, failedCover:null,
+        get track(){return Alpine.store('player').currentTrack;},
+        get detailRows(){
+            if (!this.visible || !this.track) return [];
+            const library=Alpine.store('library'), wire=this.track._federationTrack;
+            const rows=wire && !(Number(this.track.id)>0) ? library.federationTrackInfoRows(wire) : library.trackDetailRows(this.track);
+            const emptyValues=new Set(['',T.unknown,T.unknownAudio,T.unknownSize,T.lastfmNotLoaded]);
+            return rows.filter(row => row.label !== T.title && (row.links?.length || row.value != null && !emptyValues.has(row.value))
+                && !(row.label===T.uploader && row.value==='UFO'));
         },
-        leave(event) {
-            if (this.pinned || !this.visible || event.pointerType !== 'mouse') return;
-            clearTimeout(this.leaveTimer);
-            this.leaveTimer = setTimeout(() => this.closePreview(), 160);
+        open(){
+            if (!this.track) return;
+            clearTimeout(this.timer);
+            this.closing=false; this.failedCover=null; this.visible=true;
+            const dialog=this.$root;
+            if (!dialog.open) dialog.showModal();
+            dialog.querySelector('.player-dialog-surface').scrollTop=0;
         },
-        pin() {
-            clearTimeout(this.leaveTimer);
-            this.visible = this.pinned = Boolean(this.artwork);
+        failedImage(image){
+            if (!this.track?.cover_url) return;
+            if (!Alpine.store('offline').localArtworkOnly && image.getAttribute('src')!==this.track.cover_url) {
+                image.src=this.track.cover_url;
+            } else this.failedCover=this.track.cover_url;
         },
-        activate(event) {
-            const mobile = Alpine.store('mobile');
-            const touch = event.pointerType === 'touch' ||
-                (!event.pointerType && !window.matchMedia('(hover: hover)').matches);
-            if (!mobile.playerExpanded && mobile.isMobilePlayer() && (touch || !this.artwork)) {
-                this.closePreview();
-                mobile.openPlayerFullscreen();
-            } else {
-                this.pin();
-            }
+        close(immediate=false){
+            clearTimeout(this.timer);
+            if (!this.visible) return;
+            const finish=()=>{this.$root.close();this.visible=false;this.closing=false;};
+            if (immediate || matchMedia('(prefers-reduced-motion: reduce)').matches) return finish();
+            this.closing=true; this.timer=setTimeout(finish,140);
         },
-        closePreview() {
-            clearTimeout(this.leaveTimer);
-            this.visible = this.pinned = false;
+        activateDetail(row){this.close(true); row.run();},
+        followDetail(link){
+            if (link.href?.startsWith('#') && Alpine.store('mobile').playerExpanded) Alpine.store('mobile').closePlayerFullscreen();
+            this.close(true);
         },
-        destroy() { clearTimeout(this.leaveTimer); },
+        destroy(){clearTimeout(this.timer);},
     }));
 
     // -----------------------------------------------------------------------
@@ -351,17 +363,84 @@ document.addEventListener('alpine:init', () => {
     const audio = new Audio();
     audio.preload = 'auto';
 
+    // Keep frame-by-frame movement outside Alpine's reactive state.
+    let sheetMotion = null, sheetDrag = null;
+    const sheetOffset = y => 'translate3d(0,' + y + 'px,0)';
+    function stopSheetMotion(bar) {
+        sheetMotion?.cancel();
+        sheetMotion = null;
+        sheetDrag = null;
+        bar.style.removeProperty('transform');
+    }
+    function moveSheet(bar, from, to, duration, finish) {
+        stopSheetMotion(bar);
+        if (matchMedia('(prefers-reduced-motion: reduce)').matches || Math.abs(from - to) < 1) {
+            finish?.();
+            return;
+        }
+        bar.style.transform = sheetOffset(to);
+        const motion = bar.animate([{transform:sheetOffset(from)}, {transform:sheetOffset(to)}],
+            {duration, easing:to ? 'cubic-bezier(.28,.65,.45,1)' : 'cubic-bezier(.2,.8,.25,1)'});
+        sheetMotion = motion;
+        motion.onfinish = () => {
+            if (sheetMotion !== motion) return;
+            sheetMotion = null;
+            bar.style.removeProperty('transform');
+            finish?.();
+        };
+    }
+
     Alpine.store('mobile', {
         libraryOpen: false,
         playerExpanded: false,
+        phone: false,
+        returnToPlayer: false,
+        init() {
+            const phone = window.matchMedia('(max-width: 739px)');
+            this.phone = phone.matches;
+            phone.addEventListener('change', event => { this.phone = event.matches; });
+            window.matchMedia('(max-width: 900px), (pointer: coarse) and (max-width: 1024px)').addEventListener('change', event => {
+                if (!event.matches && this.playerExpanded) {
+                    stopSheetMotion(document.querySelector('.player-bar'));
+                    this.playerExpanded = false;
+                }
+            });
+        },
+        toggleQueue() {
+            const queue = Alpine.store('queue');
+            if (queue.visible) { this.closeQueue(); return; }
+            this.returnToPlayer = this.playerExpanded;
+            if (this.playerExpanded) stopSheetMotion(document.querySelector('.player-bar'));
+            this.playerExpanded = false;
+            queue.visible = true;
+            if (this.phone) requestAnimationFrame(() => document.querySelector('.queue-close-wrap button')?.focus());
+        },
+        closeQueue() {
+            Alpine.store('queue').visible = false;
+            if (this.returnToPlayer) this.playerExpanded = this.isMobilePlayer();
+            this.returnToPlayer = false;
+            requestAnimationFrame(() => document.querySelector('.player-right > .queue-toggle-btn')?.focus());
+        },
         toggleLibrary() {
-            this.libraryOpen = !this.libraryOpen;
-            if (this.libraryOpen) Alpine.store('user').menuOpen = false;
+            const drawer = document.querySelector('.mobile-library-drawer');
+            if (drawer?.getAnimations().some(animation => animation.id === 'dismiss-library')) {
+                drawer.getAnimations().forEach(animation => animation.cancel());
+                return;
+            }
+            if (this.libraryOpen) { this.closeLibrary(); return; }
+            this.libraryOpen = true;
+            Alpine.store('user').menuOpen = false;
         },
         closeLibrary() {
             Alpine.store('pins')?.cancelDrag();
-            document.querySelector('dialog.mobile-library-backdrop[open]')?.close();
-            this.libraryOpen = false;
+            const dialog = document.querySelector('dialog.mobile-library-backdrop[open]');
+            const close = () => { dialog?.close(); this.libraryOpen = false; };
+            const drawer = dialog?.querySelector('.mobile-library-drawer');
+            if (!drawer || matchMedia('(prefers-reduced-motion: reduce)').matches) { close(); return; }
+            if (drawer.getAnimations().some(animation => animation.id === 'dismiss-library')) return;
+            const animation = drawer.animate([{opacity:1}, {opacity:0, transform:'translateY(4px)'}],
+                {id:'dismiss-library', duration:140, easing:'ease-out'});
+            animation.onfinish = close;
         },
         isMobilePlayer() {
             if (!window.matchMedia) return false;
@@ -370,34 +449,101 @@ document.addEventListener('alpine:init', () => {
         },
         openPlayerFullscreen() {
             if (!this.isMobilePlayer() || !Alpine.store('player').currentTrack) return;
+            const bar = document.querySelector('.player-bar');
+            const from = bar.getBoundingClientRect().top;
             this.playerExpanded = true;
+            this.returnToPlayer = false;
             Alpine.store('queue').visible = false;
             Alpine.store('devices').open = false;
-            this.resetPlayerFullscreenScroll();
-        },
-        closePlayerFullscreen() {
-            this.playerExpanded = false;
-            Alpine.store('queue').visible = false;
-            Alpine.store('devices').open = false;
-        },
-        resetPlayerFullscreenScroll() {
-            requestAnimationFrame(() => {
-                const full = document.querySelector('.player-bar .mobile-full-player');
-                if (full) {
-                    full.scrollTop = 0;
-                    full.scrollLeft = 0;
-                }
+            moveSheet(bar, from, 0, 155);
+            Alpine.nextTick(() => {
+                if (!this.playerExpanded) return;
+                bar.querySelector('.mobile-full-player').scrollTop = 0;
+                bar.querySelector('.mobile-player-collapse-btn')?.focus({preventScroll:true});
             });
+        },
+        closePlayerFullscreen(velocity = 0) {
+            if (!this.playerExpanded) return;
+            const bar = document.querySelector('.player-bar');
+            const from = bar.getBoundingClientRect().top, end = bar.offsetHeight;
+            Alpine.store('queue').visible = false;
+            Alpine.store('devices').open = false;
+            const duration = Math.max(75, Math.min(150 / (1 + velocity * .45), (end - from) / 4));
+            moveSheet(bar, from, end, duration, () => {
+                this.playerExpanded = false;
+                Alpine.nextTick(() => bar.querySelector('.touch-track-title')?.focus({preventScroll:true}));
+            });
+        },
+        sheetTouchStart(event) {
+            if (!this.playerExpanded) return;
+            if (event.touches.length !== 1) { this.sheetTouchEnd(event, true); return; }
+            if (event.target.closest('input, a, button:not(.player-cover), .device-popover, [role=slider]')) return;
+            if (event.currentTarget.scrollTop > 1) return;
+            const touch = event.touches[0];
+            sheetDrag = {id:touch.identifier, x:touch.clientX, y:touch.clientY, base:0, claimed:false,
+                samples:[{y:touch.clientY, time:event.timeStamp}]};
+        },
+        sheetTouchMove(event) {
+            const drag = sheetDrag, touch = event.touches[0];
+            if (!drag || touch?.identifier !== drag.id || event.touches.length !== 1) return;
+            const dy = touch.clientY - drag.y, dx = Math.abs(touch.clientX - drag.x);
+            const bar = event.currentTarget.parentElement;
+            if (!drag.claimed) {
+                if (Math.max(Math.abs(dy), dx) < 5) return;
+                if (dy <= dx || event.currentTarget.scrollTop > 1 || !event.cancelable) { sheetDrag = null; return; }
+                drag.claimed = true;
+                drag.base = bar.getBoundingClientRect().top;
+                sheetMotion?.cancel();
+                sheetMotion = null;
+            }
+            event.preventDefault();
+            bar.style.transform = sheetOffset(Math.max(0, drag.base + dy));
+            const now = event.timeStamp;
+            drag.samples.push({y:touch.clientY, time:now});
+            while (drag.samples.length > 1 && now - drag.samples[0].time > 100) drag.samples.shift();
+        },
+        sheetTouchEnd(event, cancelled = false) {
+            const drag = sheetDrag;
+            sheetDrag = null;
+            if (!drag?.claimed) return;
+            if (event.cancelable) event.preventDefault();
+            const bar = event.currentTarget.parentElement;
+            const distance = bar.getBoundingClientRect().top;
+            const first = drag.samples[0], last = drag.samples.at(-1);
+            const elapsed = event.timeStamp - first.time;
+            const velocity = elapsed > 0 && event.timeStamp - last.time < 80 ? (last.y - first.y) / elapsed : 0;
+            if (!cancelled && (distance > Math.min(190, bar.offsetHeight * .26) || (distance > 24 && velocity > .65))) {
+                this.closePlayerFullscreen(Math.max(0, velocity));
+            } else {
+                moveSheet(bar, distance, 0, 140);
+            }
         },
     });
 
     Alpine.store('info', {
-        modal: null,
+        modal: null, pages: [], page: 0, closing:false, closeTimer:null,
+        dismiss() {
+            if (matchMedia('(prefers-reduced-motion: reduce)').matches) return this.close();
+            clearTimeout(this.closeTimer);
+            this.closing=true;
+            this.closeTimer=setTimeout(()=>this.close(),140);
+        },
+        browse(tracks, index = 0) {
+            const library = Alpine.store('library'), track = tracks[index];
+            if (!track) return;
+            if (track._federationTrack && !(Number(track.id)>0)) library.openFederationTrackInfo(track._federationTrack);
+            else library.openTrackInfo(track);
+            this.pages = tracks;
+            this.page = index;
+            Alpine.nextTick(()=>document.querySelector('.info-modal-body')?.scrollTo(0,0));
+        },
         open(title, body, actions = []) {
+            clearTimeout(this.closeTimer); this.closing=false;
             if (Array.isArray(body)) {
                 this.openRows(title, body, actions);
                 return;
             }
+            this.pages = [];
             this.modal = {
                 title: title || T.info,
                 body: body || T.noDetails,
@@ -406,6 +552,8 @@ document.addEventListener('alpine:init', () => {
             };
         },
         openRows(title, rows, actions = []) {
+            clearTimeout(this.closeTimer); this.closing=false;
+            this.pages = [];
             this.modal = {
                 title: title || T.info,
                 body: '',
@@ -414,6 +562,8 @@ document.addEventListener('alpine:init', () => {
             };
         },
         close() {
+            clearTimeout(this.closeTimer); this.closing=false;
+            this.pages = [];
             this.modal = null;
         },
         async runAction(actionOrIndex) {
@@ -495,8 +645,8 @@ document.addEventListener('alpine:init', () => {
 
         async copyTracks(tracks, title = T.sharedPlaylist, trigger = null) {
             if (GUEST) return this.copyUrl(`/share/${SHARE_TOKEN}`, trigger);
-            const trackIds = (tracks || []).map(track => Number(track.id)).filter(Boolean);
-            if (!trackIds.length) return;
+            const trackIds = (tracks || []).map(selectionReference);
+            if (!trackIds.length || trackIds.some(id=>!id)) {this.flashTrigger(trigger,false);return;}
             try {
                 const res = await fetch('/api/player/shares', {
                     method: 'POST',
@@ -793,7 +943,6 @@ document.addEventListener('alpine:init', () => {
         duration: 0,
         volume: 0.7,
         _prevVolume: 0.7,
-        _volumeCurve: 2.4,
         shuffle: false,
         repeatMode: 'off', // off, all, one
         progress: 0,
@@ -817,7 +966,7 @@ document.addEventListener('alpine:init', () => {
         _hasInitialShareLink() { return !!SHARE_TOKEN; },
 
         init() {
-            audio.volume = this.volume;
+            this._setVolumeLocal(this.volume);
             this._baseDocumentTitle = document.title.replace(/^▶\s*/, '');
             Alpine.effect(() => {
                 document.title = `${this.isPlaying ? '▶ ' : ''}${this._baseDocumentTitle}`;
@@ -1088,7 +1237,11 @@ document.addEventListener('alpine:init', () => {
                     ? local : byContent.get(track.content_id);
             };
             const queue = Alpine.store('queue');
-            queue.tracks = queue.tracks.map(lookup).filter(Boolean);
+            const localTracks = queue.tracks.map(lookup);
+            if (localTracks[queue.currentIndex]) {
+                queue.currentIndex = localTracks.slice(0, queue.currentIndex).filter(Boolean).length;
+            }
+            queue.tracks = localTracks.filter(Boolean);
             const previous = this.currentTrack;
             const cached = lookup(previous);
             if (cached) {
@@ -1268,18 +1421,22 @@ document.addEventListener('alpine:init', () => {
 
         _setVolumeLocal(v) {
             this.volume = Math.max(0, Math.min(1, Number(v || 0)));
-            audio.volume = this.volume;
+            // Device state carries the knob position. Only the audio sink applies furumi_tui's gain curve.
+            audio.volume = this.volume ** 3;
         },
 
         volumeSliderPercent() {
-            if (this.volume <= 0) return 0;
-            return Math.pow(this.volume, 1 / this._volumeCurve) * 100;
+            return Math.round(this.volume * 100);
         },
 
-        _volumeFromSliderPosition(position) {
-            const pct = Math.max(0, Math.min(1, Number(position || 0)));
-            if (pct <= 0.002) return 0;
-            return Math.pow(pct, this._volumeCurve);
+        stepVolume(direction) {
+            this.setVolume((this.volumeSliderPercent() + direction * 5) / 100);
+        },
+
+        wheelVolume(event) {
+            if (event.ctrlKey || !event.deltaY) return;
+            event.preventDefault();
+            this.stepVolume(-Math.sign(event.deltaY));
         },
 
         toggleMute() {
@@ -1559,16 +1716,24 @@ document.addEventListener('alpine:init', () => {
                 if (forDeviceCache && globalThis.OfflineCatalog) return OfflineCatalog.trackId(track);
                 return !track.offline_remote && Number.isInteger(Number(track.id)) ? Number(track.id) : null;
             };
-            const ids = queue.tracks.map(idFor).filter(id => id !== null);
             const currentLocalId = idFor(this.currentTrack);
-            if (forDeviceCache && currentLocalId !== null && !ids.includes(currentLocalId)) ids.unshift(currentLocalId);
+            const ids = [];
+            let position = -1;
+            for (const [index, track] of queue.tracks.entries()) {
+                const id = idFor(track);
+                if (id === null) continue;
+                if (index === queue.currentIndex && id === currentLocalId) position = ids.length;
+                ids.push(id);
+            }
+            if (position < 0 && currentLocalId !== null) {
+                position = ids.indexOf(currentLocalId);
+                if (forDeviceCache && position < 0) ids.unshift(currentLocalId);
+            }
             return {
                 current_track_id: currentLocalId,
                 position_ms: Math.floor(this.currentTime * 1000),
                 queue: ids,
-                queue_position: currentLocalId == null
-                    ? 0
-                    : Math.max(0, ids.indexOf(currentLocalId)),
+                queue_position: Math.max(0, position),
                 shuffle: this.shuffle,
                 repeat_mode: this.repeatMode,
                 volume: this.volume,
@@ -1635,11 +1800,13 @@ document.addEventListener('alpine:init', () => {
                             if (tracks.length > 0) {
                                 const queue = Alpine.store('queue');
                                 queue.tracks = tracks;
-                                const idx = Math.max(0, Math.min(state.queue_position, tracks.length - 1));
+                                const available = new Set(tracks.map(track => track.id));
+                                const preceding = state.queue.slice(0, Math.max(0, state.queue_position || 0));
+                                const idx = Math.min(preceding.filter(id => available.has(id)).length, tracks.length - 1);
                                 queue.currentIndex = idx;
 
                                 // Restore current track
-                                const currentTrack = state.current_track_id
+                                const currentTrack = state.current_track_id && tracks[idx].id !== state.current_track_id
                                     ? tracks.find(t => t.id === state.current_track_id)
                                     : tracks[idx];
                                 if (currentTrack) {
@@ -1652,6 +1819,8 @@ document.addEventListener('alpine:init', () => {
                                     this._historyRecorded = false;
                                     this._resetPlaybackTracking();
                                     this.currentTime = (state.position_ms || 0) / 1000;
+                                    this.duration = Number(currentTrack.duration_seconds || 0);
+                                    this.progress = this.duration > 0 ? this.currentTime / this.duration * 100 : 0;
                                     this._loadSource(currentTrack, this.currentTime, true);
                                     this._updateMediaSession();
                                 }
@@ -2412,11 +2581,8 @@ document.addEventListener('alpine:init', () => {
 
         effectiveCurrentIndex() {
             const currentTrack = Alpine.store('player')?.currentTrack || null;
-            const currentKey = this._trackIdentity(currentTrack);
-            if (currentKey) {
-                const index = this.tracks.findIndex(track => this._trackIdentity(track) === currentKey);
-                if (index >= 0) return index;
-            }
+            const index = this._indexForTrack(currentTrack);
+            if (index >= 0) return index;
             if (!this.tracks.length) return -1;
             return Math.max(0, Math.min(Number(this.currentIndex || 0), this.tracks.length - 1));
         },
@@ -2461,10 +2627,21 @@ document.addEventListener('alpine:init', () => {
             return items;
         },
 
-        syncCurrentIndexToTrack(track) {
+        groups() {
+            const groups = { current: [], upcoming: [], played: [] };
+            for (const item of this.displayItems()) groups[item.state].push(item);
+            return Object.entries(groups).filter(([, items]) => items.length);
+        },
+
+        _indexForTrack(track) {
             const key = this._trackIdentity(track);
-            if (!key || !this.tracks.length) return -1;
-            const index = this.tracks.findIndex(item => this._trackIdentity(item) === key);
+            if (!key) return -1;
+            if (this._trackIdentity(this.tracks[this.currentIndex]) === key) return this.currentIndex;
+            return this.tracks.findIndex(item => this._trackIdentity(item) === key);
+        },
+
+        syncCurrentIndexToTrack(track) {
+            const index = this._indexForTrack(track);
             if (index >= 0) this.currentIndex = index;
             return index;
         },
@@ -2500,12 +2677,66 @@ document.addEventListener('alpine:init', () => {
             Alpine.store('player').playQueueIndex(idx);
         },
 
-        remove(idx) {
-            if (this._sendRemoteQueueCommand('queue_remove', { index: idx })) {
-                this._removeLocal(idx);
-                return;
+        undoEdit: null,
+        _undoTimer: null,
+
+        _queueOwner() {
+            const devices = Alpine.store('devices');
+            return JSON.stringify([devices?.activeDeviceId || devices?.id, devices?.currentJamId]);
+        },
+
+        _rememberRemoval(indices) {
+            clearTimeout(this._undoTimer);
+            const removed = new Set(indices);
+            this.undoEdit = {
+                owner: this._queueOwner(), tracks: [...this.tracks], index: this.currentIndex,
+                playing: this._trackIdentity(Alpine.store('player')?.currentTrack),
+                remaining: this.tracks.filter((_,index) => !removed.has(index)).map(track => this._trackIdentity(track)),
+                positions: this.tracks.map((_,index) => index).filter(index => !removed.has(index)),
+                afterIndex: Math.max(0, Math.min(this.currentIndex - indices.filter(index => index < this.currentIndex).length,
+                    this.tracks.length - indices.length - 1)),
+                count: removed.size,
+            };
+            this._undoTimer = setTimeout(() => { this.undoEdit = null; }, 8000);
+        },
+
+        canUndo() {
+            const edit = this.undoEdit;
+            return edit && edit.owner === this._queueOwner() && this.tracks.length === edit.remaining.length
+                && this.tracks.every((track,index) => this._trackIdentity(track) === edit.remaining[index]);
+        },
+
+        undoRemoval() {
+            if (!this.canUndo()) return;
+            const edit = this.undoEdit;
+            const player = Alpine.store('player');
+            const original = edit.positions[this.currentIndex] ?? 0;
+            const unchanged = this.currentIndex === edit.afterIndex && edit.playing === this._trackIdentity(player?.currentTrack);
+            this.tracks = edit.tracks;
+            this.currentIndex = unchanged ? edit.index : Math.max(0, original);
+            clearTimeout(this._undoTimer);
+            this.undoEdit = null;
+            if (player?._shouldSendRemote()) {
+                this._sendRemoteQueueCommand('transfer_state', player._remotePlaybackPayload(player.currentTrack));
             }
-            this._removeLocal(idx);
+        },
+
+        remove(idx) {
+            this.removeMany([idx]);
+        },
+
+        removeMany(indices) {
+            const sorted = [...new Set(indices)].filter(index => Number.isInteger(index) && index >= 0 && index < this.tracks.length)
+                .sort((a,b) => b-a);
+            if (!sorted.length) return;
+            if (sorted.length === this.tracks.length) return this.clear();
+            this._rememberRemoval(sorted);
+            for (const index of sorted) this._removeLocal(index);
+            if (sorted.length === 1) this._sendRemoteQueueCommand('queue_remove', {index:sorted[0]});
+            else {
+                const player = Alpine.store('player');
+                if (player?._shouldSendRemote()) this._sendRemoteQueueCommand('transfer_state', player._remotePlaybackPayload(player.currentTrack));
+            }
         },
 
         moveTrack(fromIdx, toIdx) {
@@ -2585,10 +2816,9 @@ document.addEventListener('alpine:init', () => {
         },
 
         clear() {
-            if (this._sendRemoteQueueCommand('queue_clear')) {
-                this._clearLocal();
-                return;
-            }
+            if (!this.tracks.length) return;
+            this._rememberRemoval(this.tracks.map((_, index) => index));
+            this._sendRemoteQueueCommand('queue_clear');
             this._clearLocal();
         },
 
@@ -2756,6 +2986,56 @@ document.addEventListener('alpine:init', () => {
         searchQuery: '',
         searchResults: null,
         searchMode: 'normal',
+        _searchRoute: '',
+        _savedSearch: null,
+        searchHref(query, mode) {
+            const params = [];
+            if (query.trim()) params.push('q=' + encodeURIComponent(query.trim()));
+            if (mode === 'lyrics') params.push('mode=lyrics');
+            return '#search' + (params.length ? '?' + params.join('&') : '');
+        },
+        enterSearch() {
+            if (GUEST || this._searchRoute) return;
+            const saved = this._savedSearch;
+            this.showSearch(saved?.query || '', saved?.mode || 'normal', {restoreScroll: !!saved});
+        },
+        backFromSearch() {
+            document.getElementById('search-input')?.blur();
+            if (history.state?.furumiSearchFrom) history.back();
+            else this.goArtists();
+        },
+        rememberSearch() {
+            const query = this.searchQuery, mode = this.searchMode, hash = this.searchHref(query, mode);
+            this._savedSearch = {
+                hash, query, mode, ready: hash === this._searchRoute && !this.searchLoading && !!this.searchResults && !this.similaritySearchError,
+                results: this.searchResults, peers: this.federationSearch, merged: this.unifiedSearch,
+                groups: Alpine.store('searchGroups').states,
+            };
+            this._saveScrollPosition(hash);
+            this._searchRoute = '';
+        },
+        showSearch(query, mode, options = {}) {
+            const hash = this.searchHref(query, mode), saved = this._savedSearch;
+            if (this._searchRoute === hash && this.view === 'search') return;
+            this.searchMode = mode;
+            this.searchQuery = query;
+            if (!query.trim()) { this.clearSearch(options); return; }
+            if (!saved?.ready || saved.hash !== hash) { this.search(query, options); return; }
+            this._beginNavigation(hash, options);
+            this._searchRoute = hash;
+            this.view = 'search';
+            this.searchLoading = false;
+            this.similaritySearchLabel = '';
+            this.similaritySearchError = '';
+            this.similaritySearchStats.loading = false;
+            this.searchResults = saved.results;
+            this._cancelFederationSearch?.();
+            this.unifiedSearch = saved.merged;
+            this.federationSearch = saved.peers;
+            Alpine.store('searchGroups').states = saved.groups;
+            if (saved.peers.loading) this.startFederationSearch(query, true);
+            this._afterNavigation(options);
+        },
         _searchTimer: null,
         _searchController: null,
         _searchGeneration: 0,
@@ -2774,6 +3054,7 @@ document.addEventListener('alpine:init', () => {
             this.searchMode=this.searchMode==='lyrics'?'normal':'lyrics';
             this.searchResults=null;this.searchLoading=false;this.similaritySearchLabel='';this.similaritySearchError='';
             if (this.searchQuery.trim()) this.queueSearch();
+            else this.clearSearch();
         },
         searchLoading: false,
         similaritySearchLabel: '',
@@ -2805,7 +3086,6 @@ document.addEventListener('alpine:init', () => {
         _artistFederationSource: null,
         _releaseFederationSource: null,
         releaseFederationLoading: false,
-        _previousView: 'artists',
         _activeHash: location.hash || '#artists',
         _scrollPositions: {},
 
@@ -2862,6 +3142,11 @@ document.addEventListener('alpine:init', () => {
                     ...options, day: new URLSearchParams(listening[2]).get('day') || '',
                 });
             }
+            if (hash.startsWith('#similar?')) {
+                const ids = (new URLSearchParams(hash.slice(9)).get('tracks') || '').split(',');
+                if (ids.length && ids.every(id=>selectionReference(id))) return this.searchSimilar(ids,options);
+                return this.goArtists(options);
+            }
             const match = hash.match(/^#(\w+)(?:\/([-]?\d+))?(?:\?(.*))?$/);
             if (!match) {
                 this.goArtists(options);
@@ -2906,13 +3191,8 @@ document.addEventListener('alpine:init', () => {
             } else if (view === 'playlist' && id) {
                 this.openPlaylist(id, options);
             } else if (view === 'search') {
-                const qMatch = params.match(/q=([^&]*)/);
-                if (qMatch) {
-                    const q = decodeURIComponent(qMatch[1]);
-                    this.searchQuery = q;
-                    this.searchMode=/(?:^|&)mode=lyrics(?:&|$)/.test(params)?'lyrics':'normal';
-                    this.search(q, options);
-                }
+                const search = new URLSearchParams(params);
+                this.showSearch(search.get('q') || '', search.get('mode') === 'lyrics' ? 'lyrics' : 'normal', options);
             } else if (view === 'similar' && id) {
                 this.searchSimilar(id, options);
             } else {
@@ -2964,6 +3244,12 @@ document.addEventListener('alpine:init', () => {
         },
 
         _beginNavigation(hash, options = {}) {
+            Alpine.store('selection')?.end();
+            const searchDestination = hash === '#search' || hash.startsWith('#search?');
+            if (this._searchRoute && !searchDestination) {
+                this.rememberSearch();
+                document.getElementById('search-input')?.blur();
+            }
             this._navigationVersion++;
             if (this.view === 'playlist_detail') Alpine.store('playlists')?.stopEdit?.();
             this.cancelPendingSearch();
@@ -2972,7 +3258,11 @@ document.addEventListener('alpine:init', () => {
             if (!hash.startsWith('#release/')) this.stopReleaseFederation();
             if (!options.fromHash) {
                 this._saveScrollPosition(this._activeHash);
-                this._setHash(hash);
+                if (searchDestination) {
+                    if (this._searchRoute) history.replaceState(history.state, '', hash);
+                    else history.pushState({furumiSearchFrom:this._activeHash}, '', hash);
+                    this._activeHash = hash;
+                } else this._setHash(hash);
             } else {
                 this._activeHash = hash;
             }
@@ -3002,7 +3292,6 @@ document.addEventListener('alpine:init', () => {
             this.currentPlaylist = null;
             this.searchQuery = '';
             this.searchResults = null;
-            this._previousView = 'artists';
             this.$nextTick(() => { this._setupScroll(); });
             this._afterNavigation(options);
         },
@@ -3015,7 +3304,6 @@ document.addEventListener('alpine:init', () => {
             this.currentRelease = null;
             this.currentPlaylist = null;
             this.view = view;
-            this._previousView = view;
             this._afterNavigation(options);
         },
 
@@ -3041,7 +3329,6 @@ document.addEventListener('alpine:init', () => {
             this.currentPlaylist = null;
             this.searchQuery = '';
             this.searchResults = null;
-            this._previousView = 'my_uploads';
             this.$nextTick(() => { this._setupScroll(); });
             this._afterNavigation(options);
         },
@@ -3137,9 +3424,8 @@ document.addEventListener('alpine:init', () => {
             const name = typeof artist === 'string' ? artist : artist?.name;
             if (!name || GUEST) return;
             if (artist.local_id) return this.openArtist(artist.local_id, options);
-            this.stopFederationSearch();
-            this.stopArtistFederation();
             this._beginNavigation('#artistfed?name=' + encodeURIComponent(name), options);
+            this.stopArtistFederation();
             const version = this._navigationVersion;
             this.artistUnavailable = false;
             this.searchQuery = '';
@@ -3452,12 +3738,16 @@ document.addEventListener('alpine:init', () => {
         },
 
         openTrackInfo(track) {
-            const rows = this.trackInfoRows(track).map(row => GUEST && row.links
+            Alpine.store('info').openRows(T.trackInfoTitle, this.trackDetailRows(track));
+        },
+
+        trackDetailRows(track) {
+            const rows = this.trackInfoRows(track).map(row => GUEST && row.links && !row.links.every(link=>link.external)
                 ? {...row, value: row.links.map(link => link.label).join(', '), links: null} : row);
             const peers = new Set((track._federationTrack?.availability?.federation || []).map(source => source.owner));
             if (peers.size) rows.push({ label: T.peers, value: peers.size });
             rows.push({label:Alpine.store('lyrics').text('lyrics'), value:track.has_lyrics ? Alpine.store('lyrics').text('available') : Alpine.store('lyrics').text('unavailable'), run:()=>{Alpine.store('info').close();Alpine.store('lyrics').open(track,false);}});
-            Alpine.store('info').openRows(T.trackInfoTitle, rows);
+            return rows;
         },
 
         uploadersInfo(uploaders) {
@@ -3526,7 +3816,14 @@ document.addEventListener('alpine:init', () => {
                 { label: T.size, value: this.bytes(track.file_size_bytes) },
             ];
             if (!SHARE_TOKEN) rows.push({ label: T.uploader, value: track.uploader_name || 'UFO' });
+            const source = track.source_url || track.external_url;
+            if (source && /^https?:\/\//i.test(source)) {
+                try { rows.push({label:'{{ t.debug_source }}',links:[{label:new URL(source).hostname,href:source,external:true}]}); } catch {}
+            }
             if (track.lastfm_rating != null || track.lastfm_listeners != null || track.lastfm_playcount != null) {
+                const artist=track.artists?.[0]?.name;
+                if (artist && track.title) rows.push({label:'Last.fm', links:[{label:'Last.fm',external:true,
+                    href:'https://www.last.fm/music/'+encodeURIComponent(artist)+'/_/'+encodeURIComponent(track.title)}]});
                 const rating = Number(track.lastfm_rating || 0);
                 rows.push({ label: T.lastfmRating, value: Number.isFinite(rating) ? Math.round(rating) : T.unknown });
                 rows.push({ label: T.lastfmListeners, value: new Intl.NumberFormat().format(track.lastfm_listeners || 0) });
@@ -3761,7 +4058,7 @@ document.addEventListener('alpine:init', () => {
                     if (likes) {
                         this.currentPlaylist.tracks = this.sortLikeTracks([...locals, ...federated]);
                     } else if (federated.length) {
-                        this.currentPlaylist.tracks = [...this.currentPlaylist.tracks, ...federated];
+                        this.currentPlaylist.tracks = [...locals, ...federated].sort((a,b)=>(a.sort_key || 0)-(b.sort_key || 0));
                     }
                 }
             } catch {
@@ -3792,7 +4089,6 @@ document.addEventListener('alpine:init', () => {
                 tracks: Array.isArray(share?.tracks) ? share.tracks : [],
             };
             this.view = 'playlist_detail';
-            this._previousView = 'artists';
             this._afterNavigation(options);
         },
 
@@ -3836,10 +4132,13 @@ document.addEventListener('alpine:init', () => {
             const q=(query || '').trim();
             if (!q) {this.clearSearch();return;}
             const mode=this.searchMode;
-            this._beginNavigation('#search?q='+encodeURIComponent(q)+(mode==='lyrics'?'&mode=lyrics':''),options);
+            const hash = this.searchHref(q, mode);
+            this._beginNavigation(hash,options);
+            if (!options.restoreScroll) this._scrollToTop();
+            this._searchRoute = hash;
+            this.searchQuery = query;
             const generation=++this._searchGeneration;
             const controller=new AbortController();this._searchController=controller;
-            if (this.view!=='search') this._previousView=this.view;
             this.view='search';this.searchLoading=true;this.searchResults=null;
             this.similaritySearchLabel='';this.similaritySearchError='';
             this.similaritySearchStats = { loading: false, tracks: 0, artists: 0, peers: 0, elapsed_ms: 0 };
@@ -3861,7 +4160,11 @@ document.addEventListener('alpine:init', () => {
                 this.searchResults={artists:[],releases:[],tracks:[]};
                 this.similaritySearchError=Alpine.store('lyricsSearch').text('error');
             } finally {
-                if(generation===this._searchGeneration){this.searchLoading=false;this._searchController=null;this._afterNavigation(options);}
+                if(generation===this._searchGeneration){
+                    this.searchLoading=false;
+                    this._searchController=null;
+                    if (options.restoreScroll || options.focusSharedTrackId) this._afterNavigation(options);
+                }
             }
         },
 
@@ -3872,19 +4175,21 @@ document.addEventListener('alpine:init', () => {
         },
 
         async searchSimilar(trackOrId, options = {}) {
-            const id = this.similarityTrackId(trackOrId);
-            if (!id) return;
+            const seeds = Array.isArray(trackOrId) ? trackOrId : [trackOrId];
+            const references=seeds.map(selectionReference);
+            if (!references.length || references.some(ref=>!ref)) return;
+            const unique=new Map(references.map(ref=>[typeof ref==='number'?ref:'b3:'+ref.cache,ref]));
+            const ids=[...unique.keys()], id=ids[0], multi=ids.length>1 || typeof id!=='number';
             this.cancelPendingSearch();
-            this.searchMode='normal';
             if (Alpine.store('mobile').playerExpanded) Alpine.store('mobile').closePlayerFullscreen();
-            const track = typeof trackOrId === 'object' ? trackOrId : null;
+            const track = typeof seeds[0] === 'object' ? seeds[0] : null;
             const artist = (track?.artists || []).map(item => item.name).filter(Boolean).join(', ');
             const initialLabel = track
                 ? [track.title, artist].filter(Boolean).join(' — ')
                 : '';
-            this._beginNavigation(`#similar/${id}`, options);
+            this._beginNavigation(multi ? '#similar?tracks=' + ids.join(',') : `#similar/${id}`, options);
+            this.searchMode='normal';
             const generation = this._searchGeneration;
-            if (this.view !== 'search') this._previousView = this.view;
             this.stopFederationSearch();
             this.view = 'search';
             this.searchQuery = initialLabel;
@@ -3896,8 +4201,13 @@ document.addEventListener('alpine:init', () => {
             this.similaritySearchStats = { loading: true, tracks: 0, artists: 0, peers: 0, elapsed_ms: 0 };
             Alpine.store('info').close();
             try {
-                const completeRequest = fetch(`/api/player/similarity/${id}`).then(response => ({ response }), error => ({ error }));
-                const localResponse = await fetch(`/api/player/similarity/${id}?local_only=true`);
+                const controller = new AbortController();
+                this._searchController = controller;
+                const request = multi
+                    ? fetch('/api/player/similarity',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({track_ids:[...unique.values()]}),signal:controller.signal})
+                    : fetch(`/api/player/similarity/${id}`,{signal:controller.signal});
+                const completeRequest = request.then(response => ({ response }), error => ({ error }));
+                const localResponse = multi ? await request : await fetch(`/api/player/similarity/${id}?local_only=true`,{signal:controller.signal});
                 const localData = await localResponse.json().catch(() => ({}));
                 if (generation !== this._searchGeneration) return;
                 if (!localResponse.ok) throw new Error(localData.error || T.similarityFailed);
@@ -3918,7 +4228,7 @@ document.addEventListener('alpine:init', () => {
                 };
                 const { response, error } = await completeRequest;
                 if (error) throw error;
-                const data = await response.json().catch(() => ({}));
+                const data = multi ? localData : await response.json().catch(() => ({}));
                 if (generation !== this._searchGeneration) return;
                 if (!response.ok) throw new Error(data.error || T.similarityFailed);
                 this.federationSearch = {
@@ -3935,6 +4245,10 @@ document.addEventListener('alpine:init', () => {
                     peers: Number(data.queried_peers || 0),
                     elapsed_ms: Number(data.elapsed_ms || 0),
                 };
+                if (options.playRadio && this.unifiedSearch.tracks.length) {
+                    const radio=this.unifiedSearch.tracks.filter(t=>!unique.has(t.id) && !unique.has(t.content_id));
+                    if (radio.length) Alpine.store('queue').playRelease(radio,0);
+                }
             } catch (error) {
                 if (generation !== this._searchGeneration) return;
                 if (!this.searchResults) {
@@ -3985,8 +4299,13 @@ document.addEventListener('alpine:init', () => {
             return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
         },
 
-        clearSearch() {
-            this.cancelPendingSearch();
+        clearSearch(options = {}) {
+            if (GUEST) return;
+            const hash = this.searchHref('', this.searchMode);
+            this._beginNavigation(hash, options);
+            this._searchRoute = hash;
+            this._savedSearch = null;
+            this.view = 'search';
             Alpine.store('searchGroups')?.reset();
             this.stopFederationSearch();
             this.searchQuery = '';
@@ -3995,14 +4314,7 @@ document.addEventListener('alpine:init', () => {
             this.similaritySearchLabel = '';
             this.similaritySearchError = '';
             this.similaritySearchStats = { loading: false, tracks: 0, artists: 0, peers: 0, elapsed_ms: 0 };
-            if (this.view === 'search') {
-                this.view = this._previousView || 'artists';
-                const catalogRoutes = {my_uploads:'#uploads', playlists:'#artists?tab=playlists', followed:'#followed'};
-                this._setHash(catalogRoutes[this.view] || '#artists');
-                if (this.view === 'artists' || this.view === 'my_uploads') {
-                    this.$nextTick(() => { this._setupScroll(); });
-                }
-            }
+            this._afterNavigation(options);
         },
 
         stopFederationSearch() {
@@ -4055,14 +4367,22 @@ document.addEventListener('alpine:init', () => {
             return kind === 'artists' ? this.federationArtistImage(remote) : this.federationReleaseCover(remote);
         },
 
-        startFederationSearch(query) {
+        startFederationSearch(query, resume = false) {
             if (this.federationPaused) { this.stopFederationSearch(); return; }
             this._cancelFederationSearch?.();
-            this.unifiedSearch = { artists: [], releases: [], tracks: [], podcasts: [] };
+            if (!resume) this.unifiedSearch = { artists: [], releases: [], tracks: [], podcasts: [] };
             this.failedFederationArtwork = new Set();
-            this.federationSearch = { loading: true, error: '', artists: [], releases: [], tracks: [] };
+            if (!resume) this.federationSearch = { loading: true, error: '', artists: [], releases: [], tracks: [] };
             const source = new EventSource(`/api/player/federation/search/events?q=${encodeURIComponent(query)}`);
             const results = { tracks: new Map(), artists: new Map(), releases: new Map() };
+            if (resume) {
+                for (const kind of Object.keys(results)) {
+                    for (const entity of this.federationSearch[kind]) {
+                        const key = kind === 'tracks' ? entity.key.content_id : kind === 'artists' ? entity.key.normalized_name : JSON.stringify(entity.key);
+                        results[kind].set(key, {entity, score:entity.search_score, label:entity.metadata?.title || entity.name || entity.title || ''});
+                    }
+                }
+            }
             const changed = new Set();
             const collator = new Intl.Collator(undefined, { sensitivity: 'base' });
             let batchTimer = null;
@@ -4343,6 +4663,10 @@ document.addEventListener('alpine:init', () => {
         },
 
         openFederationTrackInfo(track) {
+            Alpine.store('info').openRows(T.trackInfoTitle,this.federationTrackInfoRows(track));
+        },
+
+        federationTrackInfoRows(track) {
             const metadata = track?.metadata || {};
             const sources = track?.availability?.federation || [];
             const release = this.trackRelease(track);
@@ -4356,7 +4680,7 @@ document.addEventListener('alpine:init', () => {
                 { label: 'Availability', value: this.isTrackLocal(track) ? 'Local' : `${sources.length} peer${sources.length === 1 ? '' : 's'}` },
                 { label: 'Source', value: 'Federation' },
             ];
-            Alpine.store('info').openRows(T.trackInfoTitle, rows);
+            return rows;
         },
 
         withTrackAvailability(track) {
@@ -4545,10 +4869,10 @@ document.addEventListener('alpine:init', () => {
                     if (options.playAfterPrepare !== false) {
                         Alpine.store('player').playQueueIndex(options.queueIndex);
                     }
-                } else {
+                } else if (options.playAfterPrepare !== false) {
                     Alpine.store('queue').playRelease([knownPlayable], 0);
                 }
-                return;
+                return knownPlayable;
             }
             if (!contentId || sources.length === 0) return;
             if (this.federationFailures[contentId]) {
@@ -4705,9 +5029,10 @@ document.addEventListener('alpine:init', () => {
                         index === queueIndex ? playable : item
                     );
                     if (playWhenReady) Alpine.store('player').playQueueIndex(queueIndex);
-                } else {
+                } else if (playWhenReady) {
                     Alpine.store('queue').playRelease([playable], 0);
                 }
+                return playable;
             } catch (error) {
                 this.federationFailures = {
                     ...this.federationFailures,
@@ -6329,6 +6654,11 @@ document.addEventListener('alpine:init', () => {
             } catch {}
         },
 
+        showSelectionPicker(tracks) {
+            if (tracks.every(t=>Number(t.id)>0)) return this.showPicker(tracks.map(t=>Number(t.id)));
+            this.picker = {trackIds:[], remaining:tracks.slice()};
+        },
+
         showPicker(trackIds) {
             this.picker = { trackIds };
         },
@@ -6338,29 +6668,38 @@ document.addEventListener('alpine:init', () => {
         },
 
         async addToPicked(playlistId) {
-            if (!this.picker) return;
+            const picker = this.picker;
+            if (!picker || picker.busy || picker.destination && Number(playlistId)!==picker.destination) return;
+            picker.busy = true;
+            const send = async (url, body) => {
+                const response = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+                if (!response.ok) throw Error((await response.json().catch(()=>({}))).error || response.statusText);
+            };
             try {
-                if (this.picker.federationTrack) {
-                    const track = this.picker.federationTrack;
-                    await fetch('/api/player/tracks/content/playlist', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            playlist_id: Number(playlistId),
-                            content_id: track.key.content_id,
-                            federation: Alpine.store('library').federationWireTrack(track),
-                        }),
-                    });
-                } else {
-                    await fetch(`/api/player/playlists/${playlistId}/tracks`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ track_ids: this.picker.trackIds }),
-                    });
+                const remaining = picker.remaining || (picker.federationTrack ? [{_federationTrack:picker.federationTrack}] : picker.trackIds.map(id=>({id})));
+                picker.remaining = remaining;
+                while (remaining.length) {
+                    const local = [];
+                    for (const track of remaining) {
+                        if (!(Number(track.id)>0)) break;
+                        local.push(Number(track.id));
+                    }
+                    if (local.length) await send(`/api/player/playlists/${playlistId}/tracks`, {track_ids:local});
+                    else {
+                        const wire = remaining[0]._federationTrack;
+                        await send('/api/player/tracks/content/playlist',{playlist_id:Number(playlistId),content_id:wire.key.content_id,
+                            federation:Alpine.store('library').federationWireTrack(wire)});
+                    }
+                    remaining.splice(0,local.length || 1);
+                    picker.destination=Number(playlistId);
                 }
                 await this.reload();
-            } catch {}
-            this.picker = null;
+                if (Number(Alpine.store('library').currentPlaylist?.id) === Number(playlistId)) await Alpine.store('library').openPlaylist(playlistId);
+                if (this.picker === picker) this.picker=null;
+            } catch(error) {
+                Alpine.store('info').open(T.info,error.message);
+            } finally {picker.busy=false;}
+
         },
     });
 
@@ -6368,6 +6707,8 @@ document.addEventListener('alpine:init', () => {
     async function refreshCatalog() {
         const version = ++catalogRevision;
         const library = Alpine.store('library'), offline = Alpine.store('offline');
+        library._savedSearch = null;
+        library._searchRoute = '';
         library.cancelPendingSearch();
         library.stopFederation();
         library._resetArtistList('all');

@@ -2,7 +2,7 @@
      :class="{'search-result-variant':track._searchGroupChild, 'search-result-hidden':track._searchGroupHidden}"
      :aria-hidden="track._searchGroupHidden" :inert="track._searchGroupHidden ? true : null">
     <div class="search-result-clip">
-        <div class="track-row artist-appearance-row"
+        <div x-pick-row="track" class="track-row artist-appearance-row"
              :class="{ 'search-track-variant':track._searchGroupChild, playing:$store.player.currentTrack?.id === track.id }"
              tabindex="0" @dblclick="play(track)" @keydown.enter.self.prevent="play(track)">
             <span class="track-num" x-text="track._searchGroupChild ? '↳' : track._searchGroupNumber"></span>

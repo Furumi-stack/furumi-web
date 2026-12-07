@@ -29,7 +29,8 @@
             </header>
             <div class="lyrics-scroll" x-show="$store.lyrics.follow || $store.lyrics.canCopy()"
                  @wheel.passive="$store.lyrics.holdUntil=Date.now()+5000" @touchstart.passive="$store.lyrics.holdUntil=Date.now()+5000">
-                <div class="lyrics-lines" x-show="$store.lyrics.lines.length>0">
+                <div class="lyrics-lines" x-show="$store.lyrics.lines.length>0"
+                     x-data="{ observer:null, init() { this.observer = new ResizeObserver(() => { if ($store.lyrics.alignOnOpen) $store.lyrics.scroll() }); this.observer.observe($el) }, destroy() { this.observer.disconnect() } }">
                     <template x-for="(line,index) in $store.lyrics.lines" :key="index">
                         <button class="lyrics-line" :data-lyrics-line="index" :class="{active:index===$store.lyrics.active,past:index<$store.lyrics.active}"
                                 :disabled="!$store.lyrics.sameTrack($store.player.currentTrack)" @click="$store.lyrics.seek(line)" x-text="line.text || '♪'"></button>

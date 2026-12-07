@@ -6,14 +6,18 @@ const near=(a,b,message)=>assert.ok(Math.abs(a-b)<1,`${message}: ${a} vs ${b}`);
  const browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})});
  try{
   for(const width of [320,390,560,820,1440]){
-   const page=await browser.newPage({viewport:{width,height:900}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
+   const page=await browser.newPage({viewport:{width,height:900}}),errors=[],requests=[];page.on('pageerror',e=>errors.push(e.message));
    await page.route('**/*',route=>{
     const u=new URL(route.request().url());
     if(u.hostname==='search.test'&&u.pathname==='/')return route.fulfill({contentType:'text/html',body:html});
     if(u.hostname==='cdn.jsdelivr.net'&&u.pathname.includes('alpine'))return route.fulfill({contentType:'application/javascript',body:alpine});
     if(u.pathname==='/api/player/me')return route.fulfill({json:{name:'Listener'}});
     if(u.pathname==='/api/player/artists')return route.fulfill({json:{items:[],total:0,has_more:false}});
-    if(u.pathname==='/api/player/search')return route.fulfill({json:{artists:[],releases:[],tracks:[],podcasts:[]}});
+    if(u.pathname==='/api/player/search'){
+     requests.push(u.searchParams.get('q'));
+     const tracks=Array.from({length:35},(_,i)=>({id:i+1,title:'Result '+(i+1),artists:[],duration_seconds:60}));
+     return route.fulfill({json:{artists:[],releases:[],tracks,podcasts:[]}});
+    }
     return route.fulfill({json:[]});
    });
    await page.goto('http://search.test/');await page.waitForFunction(()=>window.Alpine?.store('user')?.profile?.name==='Listener');
@@ -46,8 +50,28 @@ const near=(a,b,message)=>assert.ok(Math.abs(a-b)<1,`${message}: ${a} vs ${b}`);
     near((await input.boundingBox()).x,original.x,'blur restores position');near((await panel.boundingBox()).height,panelBefore.height,'header height remains stable');
     await page.emulateMedia({reducedMotion:'reduce'});assert.equal(await page.locator('.search-field').evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
    }else{near((await input.boundingBox()).width,original.width,'larger screens retain normal search width');}
+   const nav=page.locator(width<=900?'.player-touch-nav':'.sidebar-left');
+   const search=input,catalog=nav.getByRole('link',{name:'Catalog',exact:true});
+   await search.click();await page.getByRole('heading',{name:'Search',exact:true}).waitFor();
+   await input.fill('blue & green');await input.press('Enter');
+   await page.getByText('Result 35',{exact:true}).waitFor();
+   const count=requests.length;
+   const scroll=await page.locator('#center-scroll').evaluate(el=>{el.scrollTop=420;return el.scrollTop;});
+   assert.ok(scroll>300);
+   await catalog.click();await page.waitForFunction(()=>Alpine.store('library').view==='artists');
+   await search.click();await page.waitForFunction(y=>Math.abs(document.querySelector('#center-scroll').scrollTop-y)<1,scroll);
+   assert.equal(await input.inputValue(),'blue & green');
+   assert.equal(requests.length,count,'returning to finished results makes no local search request');
+   assert.equal(await nav.getByRole('link',{name:'Search',exact:true}).count(),0);
+   await page.goBack();await page.waitForFunction(()=>Alpine.store('library').view==='artists');
+   await page.goForward();await page.getByText('Result 35',{exact:true}).waitFor();assert.equal(requests.length,count);
+   await input.fill('unfinished');await catalog.click();await page.waitForFunction(()=>Alpine.store('library').view==='artists');
+   await search.click();await page.waitForURL('**/#search?q=unfinished');
+   await page.getByText('Result 35',{exact:true}).waitFor();assert.equal(requests.at(-1),'unfinished');
+   await input.fill('second');await input.press('Enter');await page.waitForURL('**/#search?q=second');
+   await page.getByRole('button',{name:'Back',exact:true}).click();await page.waitForFunction(()=>Alpine.store('library').view==='artists');
    assert.deepEqual(errors,[]);await page.close();
   }
-  console.log('Mobile search expansion, overlay, clear, blur and reduced-motion checks passed.');
+  console.log('Search layout, independent navigation, saved results, scroll, browser history and unfinished queries passed.');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

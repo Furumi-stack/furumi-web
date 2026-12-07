@@ -1,0 +1,29 @@
+.selection-toolbar,.selection-tools {display:flex;align-items:center;gap:6px;min-width:0}
+.selection-toolbar {min-height:32px;position:relative;padding-inline:8px}
+.selection-toolbar button {min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:6px;background:none;color:var(--text-secondary);font:inherit;cursor:pointer}
+.selection-toolbar .selection-switch {color:var(--text-subdued)}
+.selection-toolbar button:is(:hover,:focus-visible),.selection-toolbar [aria-pressed=true] {color:var(--text-primary);background:var(--bg-active)}
+.selection-toolbar svg {width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.selection-tools {flex:1;font-size:13px;color:var(--text-secondary)}
+.selection-tools .selection-actions {margin-inline-start:auto;padding-inline:8px}
+.selection-tools button:disabled {opacity:.45;cursor:default}
+.pick-row {position:relative;transition:margin-inline-start 140ms ease,background-color 140ms}
+.pick-row .pick-check {position:absolute;inset-inline-start:-34px;top:50%;transform:translateY(-50%);width:34px;height:100%;display:grid;place-items:center;clip-path:inset(0 100% 0 0);visibility:hidden;transition:clip-path 140ms ease,visibility 0s 140ms}
+.pick-check input {width:17px;height:17px;accent-color:var(--accent);cursor:pointer}
+[data-picking] .pick-row {margin-inline-start:34px;cursor:pointer}
+[data-picking] .pick-row .pick-check {visibility:visible;clip-path:inset(0);transition-delay:0s}
+[data-picking] .pick-row:has(.pick-check input:checked) {background:color-mix(in srgb,var(--accent) 12%,var(--bg-secondary))}
+[data-picking] .pick-row :is(.track-actions,.queue-track-actions,.queue-drag-handle,.playlist-track-remove,.track-more-btn,.playlist-drag-handle) {visibility:hidden}
+[data-picking] .pick-row :is(.track-title,.track-name,.track-artist,.listening-entry-title,.playlist-track-info) {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.info-pager {display:flex;justify-content:center;align-items:center;gap:12px;padding:4px 12px;border-top:1px solid var(--border-color);color:var(--text-secondary);font-size:13px}
+.info-pager button {width:44px;height:44px;border:0;background:none;color:var(--text-primary);font-size:21px;cursor:pointer}
+.info-pager button:disabled {opacity:.3}
+@media(pointer:coarse),(max-width:739px){.selection-toolbar button {min-width:44px;min-height:44px}.selection-toolbar {padding-inline:0}}
+@media(prefers-reduced-motion:reduce){.pick-row,.pick-row .pick-check,.selection-tools {transition:none!important}}
+
+.queue-header .selection-toolbar {margin-inline-start:auto;padding:0}
+.queue-panel[data-picking] .queue-header :is(h3,.queue-share-btn,.queue-clear-btn) {display:none}
+.queue-panel[data-picking] .queue-header .selection-toolbar {flex:1}
+.queue-header .selection-switch {color:var(--text-secondary)}
+.queue-panel .queue-drag-handle,.queue-panel .track-more-btn,.queue-duration {color:var(--text-secondary)}
+.info-modal-body,.info-modal-actions {padding-inline:16px}

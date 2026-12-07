@@ -10,6 +10,23 @@
 - Desktop/mobile lyrics view following playback, individual track previews,
   availability icons, and local version editing in the admin track editor.
 
+## v0.16.8 — 2026-12-08
+
+- The compact player keeps playback and seeking within reach on phones and
+  tablets. The expanded player follows a downward swipe, and the volume
+  control uses the same scale as Furumi TUI.
+- The queue groups the current track, upcoming tracks and history. Playback
+  advances through repeated tracks in order. Listeners can jump to the
+  playing entry or undo a removal, including clearing the queue.
+- Select tracks with the checkbox above a list or by holding a row on touch
+  screens. Queue a selection, add it to a playlist, browse its details,
+  share it, download a ZIP or start a radio mix from several tracks.
+- The search field reopens the most recent results and scroll position.
+  Back returns to the page that was open before the search.
+- Opening the current artwork shows a large cover with track details and
+  available source links. The expanded player shows the current synced lyric.
+  Tapping the line opens the full lyrics at the current playback position.
+
 ## v0.16.7 — 2026-11-24
 
 - Approving an upload in the admin panel now finds its audio in the inbox.

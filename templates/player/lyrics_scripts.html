@@ -1,9 +1,11 @@
 <script>
 document.addEventListener('alpine:init', () => {
+    let captionRequest;
     Alpine.store('lyrics', {
         visible:false, follow:false, track:null, versions:[], selected:0,
         lines:[], active:-1, loading:false, error:false, generation:0, copyResult:'',
-        loadedKey:null, holdUntil:0, previousFocus:null, previousOverflow:'',
+        loadedKey:null, holdUntil:0, previousFocus:null, previousOverflow:'', alignOnOpen:false,
+        captionKey:'', captionLines:[],
         text(key) {
             const labels={lyrics:['Lyrics','Текст песни'],available:['Available · view','Есть · посмотреть'],unavailable:['Not available','Нет текста'],
                 loading:['Loading lyrics…','Загрузка текста…'],missing:['No lyrics for this track yet.','Для этого трека текста пока нет.'],
@@ -33,23 +35,54 @@ document.addEventListener('alpine:init', () => {
             document.body.style.overflow=this.previousOverflow;
             this.previousFocus?.focus?.();
         },
+        async *versionSources(track, signal) {
+            const read = async url => {
+                const response = await fetch(url, {signal});
+                if (!response.ok) throw new Error('lyrics request failed');
+                return response.json();
+            };
+            const availability = track.availability || track._federationTrack?.availability;
+            const localId = Number(availability?.local?.track_id ?? track.id);
+            let contentId = this.key(track);
+            if (GUEST || (Number.isSafeInteger(localId) && localId > 0)) {
+                const local = await read(GUEST ? `/api/player/shares/${SHARE_TOKEN}/lyrics/${track.id}` : `/api/player/lyrics/${localId}`);
+                contentId = local?.content_id || contentId;
+                yield local?.versions || [];
+            }
+            if (!GUEST && /^b3:[0-9a-f]{64}$/.test(contentId)) {
+                const query = new URLSearchParams({content_id:contentId});
+                const owner = availability?.federation?.[0]?.owner;
+                if (owner) query.set('owner', owner);
+                yield (await read('/api/player/federation/tracks/lyrics?' + query))?.versions || [];
+            }
+        },
+        async loadCaption(track) {
+            const key = this.key(track);
+            if (key === this.captionKey) return;
+            captionRequest?.abort();
+            this.captionKey = key;
+            this.captionLines = [];
+            if (!key) return;
+            const request = captionRequest = new AbortController();
+            try {
+                for await (const versions of this.versionSources(track, request.signal)) {
+                    if (request.signal.aborted) return;
+                    for (const version of versions) {
+                        if (version.instrumental) continue;
+                        const lines = this.parse(version.synced_lrc);
+                        if (lines.some(line => line.text)) { this.captionLines = lines; return; }
+                    }
+                }
+            } catch { /* The inline caption is optional. */ }
+        },
         async load(track) {
             const generation=++this.generation;
             this.track=track; this.loadedKey=this.key(track); this.versions=[]; this.lines=[]; this.selected=0;this.active=-1;this.error=false;this.copyResult='';
             if (!this.loadedKey) {this.loading=false;return;}
             this.loading=true;
             try {
-                const availability=track.availability || track._federationTrack?.availability;
-                const source=availability?.federation?.[0];
-                const localId=Number(availability?.local?.track_id ?? track.id);
-                let contentId=this.key(track);
-                const showing=()=>generation===this.generation && this.visible;
-                const read=async endpoint=>{
-                    const response=await fetch(endpoint);
-                    if (!response.ok) throw new Error('lyrics request failed');
-                    return response.json();
-                };
-                const append=versions=>{
+                for await (const versions of this.versionSources(track)) {
+                    if (generation!==this.generation || !this.visible) return;
                     const ordered=(versions || []).slice().sort((a,b)=>Number(this.parse(b.synced_lrc).length>0)-Number(this.parse(a.synced_lrc).length>0));
                     const hadVersions=this.versions.length>0;
                     for (const entry of ordered) {
@@ -59,19 +92,6 @@ document.addEventListener('alpine:init', () => {
                     }
                     track.has_lyrics=this.versions.length>0;
                     if (!hadVersions && this.versions.length) this.choose(0);
-                };
-                if (GUEST || (Number.isSafeInteger(localId) && localId>0)) {
-                    const endpoint=GUEST?`/api/player/shares/${SHARE_TOKEN}/lyrics/${track.id}`:`/api/player/lyrics/${localId}`;
-                    const local=await read(endpoint);
-                    if (!showing()) return;
-                    contentId=local?.content_id || contentId;
-                    append(local?.versions);
-                }
-                if (!GUEST && /^b3:[0-9a-f]{64}$/.test(contentId)) {
-                    const query=new URLSearchParams({content_id:contentId});
-                    if (source?.owner) query.set('owner',source.owner);
-                    const peers=await read('/api/player/federation/tracks/lyrics?'+query);
-                    if (showing()) append(peers?.versions);
                 }
             } catch (_) {if (generation===this.generation && !this.versions.length) this.error=true;}
             finally {if (generation===this.generation) this.loading=false;}
@@ -95,6 +115,7 @@ document.addEventListener('alpine:init', () => {
         },
         choose(index) {
             this.selected=Number(index); this.lines=this.parse(this.versions[this.selected]?.synced_lrc);this.active=-1;this.holdUntil=0;this.copyResult='';
+            this.alignOnOpen = true;
             this.tick(Alpine.store('player').currentTrack,Alpine.store('player').currentTime);
             const scroller=document.querySelector('.lyrics-scroll');
             if (scroller && this.active<0) scroller.scrollTop=0;
@@ -133,14 +154,40 @@ document.addEventListener('alpine:init', () => {
             return version?.plain_text || (this.lines.length?this.lines.map(v=>v.text).join('\n'):version?.synced_lrc || '');
         },
         sameTrack(track) {return !!this.loadedKey && this.loadedKey===this.key(track);},
+        lineIndex(lines, time) {
+            const ms=Number(time || 0)*1000;
+            let low=0,high=lines.length;
+            while(low<high){const mid=(low+high)>>>1;if(lines[mid].ms<=ms)low=mid+1;else high=mid;}
+            return low-1;
+        },
+        captionAt(track, time) {
+            if (this.key(track) !== this.captionKey) return '';
+            return this.captionLines[this.lineIndex(this.captionLines, time)]?.text || '';
+        },
+        showCaption(element, track, time) {
+            const text = this.captionAt(track, time);
+            element.disabled = !text;
+            const previous = element.lastElementChild;
+            if (!text) { element.replaceChildren(); return; }
+            if (previous?.textContent === text) return;
+            const line = document.createElement('span');
+            line.textContent = text;
+            element.replaceChildren(line);
+            if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+            if (previous && element.dataset.track === this.captionKey) {
+                previous.setAttribute('aria-hidden', 'true');
+                element.prepend(previous);
+                previous.animate([{opacity:1}, {opacity:0, transform:'translateY(-2px)'}], {duration:100, fill:'forwards'})
+                    .onfinish = () => previous.remove();
+            }
+            element.dataset.track = this.captionKey;
+            line.animate([{opacity:0, transform:'translateY(3px)'}, {opacity:1, transform:'none'}], {duration:150, easing:'ease-out'});
+        },
         tick(track,time) {
             if (!this.visible) return;
             if (this.follow && this.key(track)!==this.loadedKey) {this.load(track);return;}
             if (!this.sameTrack(track) || !this.lines.length) {this.active=-1;return;}
-            const ms=Number(time || 0)*1000;
-            let low=0,high=this.lines.length;
-            while(low<high){const mid=(low+high)>>>1;if(this.lines[mid].ms<=ms)low=mid+1;else high=mid;}
-            const next=low-1;
+            const next=this.lineIndex(this.lines,time);
             if (next!==this.active) {this.active=next;this.scroll();}
         },
         scroll(force=false) {
@@ -150,8 +197,10 @@ document.addEventListener('alpine:init', () => {
                 if (!this.visible || this.active<0) return;
                 const line=document.querySelector(`[data-lyrics-line="${this.active}"]`);
                 const scroller=line?.closest('.lyrics-scroll');
-                if (!line || !scroller) return;
-                scroller.scrollTo({top:line.offsetTop-scroller.clientHeight*0.4,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+                if (!line?.getClientRects().length || !scroller?.clientHeight) return;
+                const instant=this.alignOnOpen || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                this.alignOnOpen=false;
+                scroller.scrollTo({top:line.offsetTop-scroller.clientHeight*0.4,behavior:instant?'instant':'smooth'});
             });
         },
         seek(line) {const player=Alpine.store('player');if(this.sameTrack(player.currentTrack)){this.holdUntil=0;player.seek(line.ms/1000);}},

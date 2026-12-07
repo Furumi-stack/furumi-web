@@ -34,6 +34,8 @@ if ('serviceWorker' in navigator) {
 {% include "player/download_torrent.css" %}
 </style>
 {% endif %}
+<style>{% include "player/touch_layout.css" %}
+{% include "player/selection.css" %}</style>
 {% endblock head_extra %}
 
 {% block body %}
@@ -49,6 +51,7 @@ if ('serviceWorker' in navigator) {
 {% include "player/search_group_scripts.html" %}
 {% include "player/collection_scripts.html" %}
 {% include "player/listening_scripts.html" %}
+{% include "player/selection_scripts.html" %}
 {% include "player/track_actions_scripts.html" %}
 {% include "player/playlist_header_scripts.html" %}
 {% include "player/playlist_filter_scripts.html" %}

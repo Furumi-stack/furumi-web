@@ -32,65 +32,36 @@ async function setup(browser, options) {
     await page.goto('http://artwork.test/');
     await page.waitForFunction(() => window.Alpine?.store('player'));
     await setTrack(page, 1, localCover);
-    return { page, errors, cover: page.locator('button.player-cover'), preview: page.locator('.player-cover-preview') };
+    return { page, errors, cover: page.locator('button.player-cover'), preview: page.locator('dialog.artwork-viewer') };
 }
 
-async function desktop(browser) {
-    const { page, errors, cover, preview } = await setup(browser, { viewport: { width: 1366, height: 850 } });
-    await preview.waitFor({ state: 'hidden' });
-    await cover.hover();
-    const enlarged = preview.locator('img[src="/api/player/cover/10/large"]');
-    await enlarged.waitFor();
-    const small = await cover.boundingBox(), large = await enlarged.boundingBox();
-    assert.ok(large.width > small.width * 2 && large.height > small.height * 2);
-    assert.ok(large.x >= 0 && large.y >= 0 && large.x + large.width <= 1366 && large.y + large.height <= 850);
-    const outside = { x: 1350, y: 10 };
-    await page.mouse.move(outside.x, outside.y);
-    await preview.waitFor({ state: 'hidden' });
-
-    await cover.hover();
-    await cover.click();
-    await page.mouse.move(outside.x, outside.y);
-    await enlarged.click();
-    await page.mouse.move(outside.x, outside.y);
-    // An unpinned preview closes after the pointer has crossed the gap between the images.
-    await page.waitForTimeout(300);
-    assert.ok(await enlarged.isVisible(), 'pinned artwork survives pointer exit and clicks inside');
-
-    const sharedCover = '/api/player/shares/test-token/cover/2';
-    await setTrack(page, 2, sharedCover);
-    await preview.locator('img[src="' + sharedCover + '"]').waitFor();
-    await page.mouse.click(outside.x, outside.y);
-    await preview.waitFor({ state: 'hidden' });
-    await cover.focus();
-    await page.keyboard.press('Enter');
-    await preview.waitFor();
-    await page.keyboard.press('Escape');
-    await preview.waitFor({ state: 'hidden' });
-    await cover.click();
-    await preview.waitFor();
-    await setTrack(page, 3, null);
-    await preview.waitFor({ state: 'hidden' });
-    assert.deepEqual(errors, []);
-    await page.close();
-}
-
-async function mobile(browser) {
-    const { page, errors, cover, preview } = await setup(browser, {
-        viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+async function viewer(browser,width) {
+    const {page,errors,cover,preview}=await setup(browser,{viewport:{width,height:850},hasTouch:width<740});
+    await page.evaluate(()=>{
+        Object.assign(Alpine.store('player').currentTrack,{artists:[{id:1,name:'Artist'}],release_id:1,release_title:'Release',source_url:'https://example.test/recording'});
     });
-    await cover.tap();
-    await page.locator('.player-bar.mobile-expanded').waitFor();
-    await preview.waitFor({ state: 'hidden' });
-    await cover.tap();
-    await preview.locator('img[src="/api/player/cover/10/large"]').waitFor();
-    const bounds = await preview.boundingBox();
-    assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 390 && bounds.y + bounds.height <= 844);
-    const outsideY = bounds.y > 2 ? 1 : Math.ceil(bounds.y + bounds.height) + 1;
-    await page.touchscreen.tap(1, outsideY);
-    await preview.waitFor({ state: 'hidden' });
-    assert.deepEqual(errors, []);
-    await page.close();
+    await cover.click();
+    await preview.getByRole('heading',{name:'Track 1'}).waitFor();
+    await preview.getByRole('link',{name:'Artist',exact:true}).waitFor();
+    assert.equal(await preview.getByRole('link',{name:'example.test'}).getAttribute('href'),'https://example.test/recording');
+    const image=preview.locator('img[src="/api/player/cover/10/large"]');
+    const box=await image.boundingBox();
+    assert.ok(box.width>250 && Math.abs(box.x+box.width/2-width/2)<2);
+    if(width<740)assert.ok(Math.abs(box.width-width)<2);
+    const shared='/api/player/shares/test-token/cover/2';
+    await setTrack(page,2,shared);
+    await preview.locator('img[src="'+shared+'"]').waitFor();
+    await preview.getByRole('heading',{name:'Track 2'}).waitFor();
+    await setTrack(page,3,null);
+    assert.equal(await preview.locator('figure').count(),0);
+    await preview.getByRole('heading',{name:'Track 3'}).waitFor();
+    await page.keyboard.press('Escape');
+    await preview.waitFor({state:'hidden'});
+    assert.ok(await cover.evaluate(el=>el===document.activeElement));
+    await cover.focus();await page.keyboard.press('Enter');
+    await preview.getByRole('button',{name:'Close',exact:true}).click();
+    await preview.waitFor({state:'hidden'});
+    assert.deepEqual(errors,[]);await page.close();
 }
 
 async function artworkLoading(browser) {
@@ -145,8 +116,8 @@ async function artworkLoading(browser) {
         headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
     });
     try {
-        await desktop(browser);
-        await mobile(browser);
+        await viewer(browser,1366);
+        await viewer(browser,390);
         await artworkLoading(browser);
         console.log('Player artwork preview, touch, loading, fallback and fade checks passed.');
     } finally {

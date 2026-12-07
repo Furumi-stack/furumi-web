@@ -28,6 +28,7 @@ use crate::youtube::{YouTubePreviewRequest, YouTubeService, YouTubeStartRequest}
 
 #[cfg(test)]
 mod artist_tests;
+mod track_archive;
 mod download_history;
 mod dto;
 mod helpers;
@@ -4367,7 +4368,7 @@ async fn playlist_detail_handler(
     };
 
     let tracks = sqlx::query_as::<_, PlaylistTrackRow>(
-        r#"SELECT pt.id AS playlist_track_id,
+        r#"SELECT pt.id AS playlist_track_id, pt.position AS playlist_position,
                   t.id, t.title::text as title, t.track_number, t.disc_number,
                   t.duration_seconds, t.cover_file_id,
                   r.cover_file_id as release_cover_file_id,
@@ -4530,16 +4531,16 @@ async fn build_playlist_track_items(
 ) -> cot::Result<Vec<PlaylistTrackItem>> {
     let playlist_track_ids = tracks
         .iter()
-        .map(|track| track.playlist_track_id)
+        .map(|track| (track.playlist_track_id,track.playlist_position))
         .collect::<Vec<_>>();
     let track_items = build_track_items(tracks, pool).await?;
 
     Ok(track_items
         .into_iter()
         .zip(playlist_track_ids)
-        .map(|(track, playlist_track_id)| PlaylistTrackItem {
+        .map(|(track, (playlist_track_id,position))| PlaylistTrackItem {
             playlist_track_id,
-            sort_key: None,
+            sort_key: position.map(i64::from),
             track,
         })
         .collect())
@@ -4622,23 +4623,39 @@ async fn similarity_search_handler(
     session: Session,
     db: Database,
     pool: &sqlx::PgPool,
-    Path(path): Path<PathId>,
-    options: cot::request::extractors::UrlQuery<SimilaritySearchQuery>,
+    entries: Vec<TrackReference>,
+    local_only: bool,
 ) -> cot::Result<cot::response::Response> {
     let started = std::time::Instant::now();
     let Some(_user) = auth::get_request_user(&auth_ctx, &session, &db).await else {
         return Ok(json_error(StatusCode::UNAUTHORIZED, "not authenticated"));
     };
-    if path.id <= 0 {
-        return Ok(json_error(StatusCode::BAD_REQUEST, "invalid track id"));
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    let mut cached = Vec::new();
+    let mut excluded_content = HashSet::new();
+    let mut cached_titles = Vec::new();
+    for entry in entries {
+        match entry {
+            TrackReference::Local(id) if id>0 => {if seen.insert(id) {ids.push(id);}},
+            TrackReference::Local(_) => return Ok(json_error(StatusCode::BAD_REQUEST,"invalid track id")),
+            TrackReference::Cached(track) => {
+                let Some((path,_))=crate::federation::handle().prepared_cache_file(&track.cache) else {
+                    return Ok(json_error(StatusCode::NOT_FOUND,"seed audio unavailable"));
+                };
+                if excluded_content.insert(format!("b3:{}",track.cache)) {
+                    cached.push(path);cached_titles.push(track.title);
+                }
+            }
+        }
     }
-
-    let mut source = load_track_items_by_ids(pool, &[path.id]).await?;
-    let Some(source_track) = source.pop() else {
-        return Ok(json_error(StatusCode::NOT_FOUND, "local track not found"));
-    };
+    if ids.is_empty() && cached.is_empty(){return Ok(json_error(StatusCode::BAD_REQUEST,"empty selection"));}
+    let seeds=load_track_items_by_ids(pool,&ids).await?;
+    if seeds.len()!=ids.len(){return Ok(json_error(StatusCode::NOT_FOUND,"selected track not found"));}
+    let multi=ids.len()>1 || !cached.is_empty();
+    excluded_content.extend(seeds.iter().filter_map(|s|s.content_id.clone()));
     let manager = crate::similarity::handle();
-    let query = match manager.query_for_track(path.id).await {
+    let query = match manager.query_for_tracks(&ids,cached).await {
         Ok(query) => query,
         Err(error) => {
             return Ok(json_error(
@@ -4651,11 +4668,12 @@ async fn similarity_search_handler(
     let profile_id = query.profile_id.clone();
     let vector = query.vector.clone();
     let source_content_id = query.source_content_id.clone();
+    let first_id = ids.first().copied();
     let ranked = match tokio::task::spawn_blocking(move || {
         rank_manager.rank_vector(
             &profile_id,
             &vector,
-            Some(path.id),
+            first_id,
             source_content_id.as_deref(),
             49,
         )
@@ -4679,6 +4697,7 @@ async fn similarity_search_handler(
 
     let ids = ranked
         .iter()
+        .filter(|track| !seen.contains(&track.track_id))
         .map(|track| track.track_id)
         .collect::<Vec<_>>();
     let scores: HashMap<i64, f32> = ranked
@@ -4686,12 +4705,13 @@ async fn similarity_search_handler(
         .map(|track| (track.track_id, track.score))
         .collect();
     let mut local_tracks = Vec::with_capacity(ids.len() + 1);
-    local_tracks.push(source_track.clone());
+    if !multi { local_tracks.extend(seeds.iter().cloned()); }
     local_tracks.extend(load_track_items_by_ids(pool, &ids).await?);
     let tracks = local_tracks
         .into_iter()
+        .filter(|track| !multi || !track.content_id.as_ref().is_some_and(|id| excluded_content.contains(id)))
         .map(|track| ScoredSimilarityTrack {
-            similarity_score: if track.id == path.id {
+            similarity_score: if Some(track.id) == first_id {
                 1.0
             } else {
                 scores.get(&track.id).copied().unwrap_or_default()
@@ -4701,8 +4721,8 @@ async fn similarity_search_handler(
         .collect();
 
     let (config, _) = AppConfig::load_with_db(&db).await;
-    let (federation_tracks, federation_error, queried_peers) =
-        if config.federation_enabled && !options.0.local_only {
+    let (mut federation_tracks, federation_error, queried_peers) =
+        if config.federation_enabled && !local_only {
             match crate::federation::handle()
                 .search_similarity(query, 50)
                 .await
@@ -4723,16 +4743,12 @@ async fn similarity_search_handler(
         } else {
             (Vec::new(), None, 0)
         };
-    let artists = source_track
-        .artists
-        .iter()
-        .map(|artist| artist.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let label = if artists.is_empty() {
-        source_track.title.clone()
-    } else {
-        format!("{} — {artists}", source_track.title)
+    if multi { federation_tracks.retain(|t| !excluded_content.contains(&t.key.content_id)); }
+    let label = if !multi && let Some(seed)=seeds.first() {
+        let artists=seed.artists.iter().map(|a|a.name.as_str()).collect::<Vec<_>>().join(", ");
+        if artists.is_empty(){seed.title.clone()}else{format!("{} — {artists}",seed.title)}
+    }else{
+        seeds.iter().map(|s|&s.title).chain(&cached_titles).filter(|s|!s.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" · ")
     };
     Json(SimilaritySearchResponse {
         label,
@@ -4741,7 +4757,7 @@ async fn similarity_search_handler(
         federation_error,
         queried_peers,
         elapsed_ms: started.elapsed().as_millis() as u64,
-        complete: !options.0.local_only,
+        complete: !local_only,
     })
     .into_response()
 }
@@ -4761,27 +4777,20 @@ async fn create_share_handler(
         return Ok(json_error(StatusCode::UNAUTHORIZED, "not authenticated"));
     };
 
-    let ids: Vec<i64> = body
-        .track_ids
-        .into_iter()
-        .filter(|id| *id > 0)
-        .take(500)
-        .collect();
-    if ids.is_empty() {
-        return Ok(json_error(StatusCode::BAD_REQUEST, "playlist is empty"));
+    let mut entries = body.track_ids;
+    if entries.is_empty() {return Ok(json_error(StatusCode::BAD_REQUEST,"empty selection"));}
+    let ids:Vec<_>=entries.iter().filter_map(|entry|match entry {TrackReference::Local(id)=>Some(*id),_=>None}).collect();
+    if load_track_items_by_ids(pool,&ids).await?.len()!=ids.len() {return Ok(json_error(StatusCode::BAD_REQUEST,"one or more tracks are unavailable"));}
+    if entries.iter().any(|entry|matches!(entry,TrackReference::Cached(_))) {
+        let (config,_)=AppConfig::load_with_db(&db).await;
+        for entry in &mut entries {
+            if let TrackReference::Cached(track)=entry && let Err(error)=track.pin(&config).await {
+                tracing::warn!("could not pin shared audio: {error}");
+                return Ok(json_error(StatusCode::BAD_REQUEST,"could not share the selected audio"));
+            }
+        }
     }
-
-    let tracks = load_track_items_by_ids(pool, &ids).await?;
-    if tracks.is_empty() {
-        return Ok(json_error(
-            StatusCode::BAD_REQUEST,
-            "playlist has no visible tracks",
-        ));
-    }
-
-    let visible_ids: Vec<i64> = tracks.iter().map(|track| track.id).collect();
-    let track_ids_json =
-        serde_json::to_string(&visible_ids).map_err(|e| cot::Error::internal(e.to_string()))?;
+    let track_ids_json=serde_json::to_string(&entries).map_err(|e|cot::Error::internal(e.to_string()))?;
     let title = body
         .title
         .as_deref()
@@ -4965,6 +4974,12 @@ async fn audio_response(
     let full_path =
         crate::media_paths::resolve_media_file_path(&config.agent_storage_dir, &media.file_path);
 
+    stream_audio_file(request,&full_path,track_id,&media.original_filename,&media.mime_type,
+        Some((&media.sha256_hash,&media.created_at)),download).await
+}
+
+async fn stream_audio_file(request:&cot::http::Request<Body>, full_path:&std::path::Path, track_id:i64,
+    original_filename:&str, mime:&str, revision:Option<(&str,&str)>, download:bool) -> cot::Result<cot::http::Response<Body>> {
     if !full_path.exists() {
         return Ok(json_error(
             StatusCode::NOT_FOUND,
@@ -4976,8 +4991,7 @@ async fn audio_response(
         .await
         .map_err(|e| cot::Error::internal(e.to_string()))?
         .len();
-    let filename = media
-        .original_filename
+    let filename = original_filename
         .rsplit(['/', '\\'])
         .next()
         .filter(|name| !name.is_empty())
@@ -4995,7 +5009,13 @@ async fn audio_response(
     } else {
         "inline".to_owned()
     };
-    let etag = media_etag("audio", track_id, &media.sha256_hash, None);
+    let with_revision = |mut builder: cot::http::response::Builder| {
+        if let Some((sha,updated))=revision {
+            builder=builder.header("ETag",media_etag("audio",track_id,sha,None))
+                .header("X-Furumi-Content-Sha256",sha).header("X-Furumi-Content-Updated-At",updated);
+        }
+        builder
+    };
 
     // Parse Range header
     let range_header = request.headers().get(RANGE).and_then(|v| v.to_str().ok());
@@ -5018,17 +5038,14 @@ async fn audio_response(
                 .map_err(|e| cot::Error::internal(e.to_string()));
             crate::metrics::record_stream_request(true, chunk_size);
 
-            let response = cot::http::Response::builder()
+            let response = with_revision(cot::http::Response::builder())
                 .status(StatusCode::PARTIAL_CONTENT)
-                .header(CONTENT_TYPE, media.mime_type.as_str())
+                .header(CONTENT_TYPE, mime)
                 .header(ACCEPT_RANGES, "bytes")
                 .header("Content-Disposition", disposition.as_str())
                 .header("Cache-Control", "private, no-store")
                 .header(CONTENT_RANGE, format!("bytes {start}-{end}/{file_size}"))
                 .header(CONTENT_LENGTH, chunk_size.to_string())
-                .header("ETag", etag.as_str())
-                .header("X-Furumi-Content-Sha256", media.sha256_hash.as_str())
-                .header("X-Furumi-Content-Updated-At", media.created_at.as_str())
                 .body(Body::streaming(data))
                 .expect("valid response");
 
@@ -5050,16 +5067,13 @@ async fn audio_response(
         tokio_util::io::ReaderStream::new(file).map_err(|e| cot::Error::internal(e.to_string()));
     crate::metrics::record_stream_request(false, file_size);
 
-    let response = cot::http::Response::builder()
+    let response = with_revision(cot::http::Response::builder())
         .status(StatusCode::OK)
-        .header(CONTENT_TYPE, media.mime_type.as_str())
+        .header(CONTENT_TYPE, mime)
         .header(ACCEPT_RANGES, "bytes")
         .header("Content-Disposition", disposition.as_str())
         .header("Cache-Control", "private, no-store")
         .header(CONTENT_LENGTH, file_size.to_string())
-        .header("ETag", etag.as_str())
-        .header("X-Furumi-Content-Sha256", media.sha256_hash.as_str())
-        .header("X-Furumi-Content-Updated-At", media.created_at.as_str())
         .body(Body::streaming(data))
         .expect("valid response");
 
@@ -7267,7 +7281,7 @@ async fn content_playlist_add_handler(
     let position = match body.position {
         Some(position) => position,
         None => sqlx::query_scalar::<_, i64>(
-            "SELECT COALESCE(MAX(position), -1) + 1
+            "SELECT GREATEST(COALESCE(MAX(i.position), -1), COALESCE((SELECT MAX(position) FROM furumusic__playlist_track WHERE playlist_id=$2),-1)) + 1
                FROM furumusic__fed_state_playlist_item i
                JOIN furumusic__fed_state_playlist p
                  ON p.user_id = i.user_id AND p.playlist_id = i.playlist_id
@@ -7616,10 +7630,11 @@ async fn add_tracks_to_playlist_handler(
         return Ok(json_error(StatusCode::UNAUTHORIZED, "not authenticated"));
     };
     let playlist_id = path.0.id;
+    let mut tx = pool.begin().await.map_err(|e| cot::Error::internal(e.to_string()))?;
     let owner: Option<(i64,)> =
-        sqlx::query_as("SELECT owner_id FROM furumusic__playlist WHERE id = $1")
+        sqlx::query_as("SELECT owner_id FROM furumusic__playlist WHERE id = $1 FOR UPDATE")
             .bind(playlist_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|e| cot::Error::internal(e.to_string()))?;
     let Some(owner) = owner else {
@@ -7630,15 +7645,12 @@ async fn add_tracks_to_playlist_handler(
     }
 
     // Get next position
-    let max_pos: (Option<i32>,) = sqlx::query_as(
-        "SELECT MAX(position) FROM furumusic__playlist_track WHERE playlist_id = $1",
-    )
-    .bind(playlist_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| cot::Error::internal(e.to_string()))?;
-
-    let mut pos = max_pos.0.unwrap_or(-1) + 1;
+    let mut pos:i32=sqlx::query_scalar("SELECT GREATEST(
+            COALESCE((SELECT MAX(position) FROM furumusic__playlist_track WHERE playlist_id=$1),-1),
+            COALESCE((SELECT MAX(i.position) FROM furumusic__fed_state_playlist_item i JOIN furumusic__fed_state_playlist p
+                ON p.user_id=i.user_id AND p.playlist_id=i.playlist_id WHERE i.present AND p.local_playlist_id=$1 AND p.user_id=$2),-1)
+        )::int + 1")
+        .bind(playlist_id).bind(user.id).fetch_one(&mut *tx).await.map_err(|e|cot::Error::internal(e.to_string()))?;
     let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
 
     for track_id in &body.track_ids {
@@ -7651,7 +7663,7 @@ async fn add_tracks_to_playlist_handler(
         .bind(pos)
         .bind(&now)
         .bind(user.id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| cot::Error::internal(e.to_string()))?;
         pos += 1;
@@ -7660,10 +7672,11 @@ async fn add_tracks_to_playlist_handler(
     sqlx::query("UPDATE furumusic__playlist SET updated_at = $1 WHERE id = $2")
         .bind(&now)
         .bind(playlist_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| cot::Error::internal(e.to_string()))?;
 
+    tx.commit().await.map_err(|e| cot::Error::internal(e.to_string()))?;
     record_fed_playlist_tracks_added(pool, user.id, playlist_id, &body.track_ids).await;
 
     Json(serde_json::json!({"ok": true})).into_response()
@@ -9999,6 +10012,24 @@ impl App for PlayerApp {
                 }), "player_lyrics",
             ),
             Route::with_handler_and_name(
+                "/track-archive", post({
+                    let pool = Arc::clone(&pool);
+                    let pool_config = Arc::clone(&pool_config);
+                    move |db: Database, auth_ctx: auth::AuthContext, session: Session, Json(input): Json<track_archive::Request>| {
+                        let pool = Arc::clone(&pool);
+                        let pool_config = Arc::clone(&pool_config);
+                        async move {
+                            let pg_pool = pool.get_or_init(|| async {
+                                sqlx::postgres::PgPoolOptions::new().max_connections(5)
+                                    .connect(&pool_config.database_url).await.expect("player pool")
+                            }).await;
+                            let (live_config, _) = AppConfig::load_with_db(&db).await;
+                            track_archive::download(auth_ctx, session, db, pg_pool, &live_config, input).await
+                        }
+                    }
+                }), "player_track_archive",
+            ),
+            Route::with_handler_and_name(
                 "/download/{track_id}", get({
                     let pool = Arc::clone(&pool);
                     let pool_config = Arc::clone(&pool_config);
@@ -10571,11 +10602,38 @@ impl App for PlayerApp {
                                         .expect("player pool")
                                 })
                                 .await;
-                            similarity_search_handler(auth_ctx, session, db, pg_pool, path, query).await
+                            similarity_search_handler(auth_ctx, session, db, pg_pool, vec![TrackReference::Local(path.0.id)], query.0.local_only).await
                         }
                     }
                 }),
                 "player_similarity_search",
+            ),
+            Route::with_handler_and_name(
+                "/similarity",
+                post({
+                    let pool = Arc::clone(&pool);
+                    let pool_config = Arc::clone(&pool_config);
+                    move |auth_ctx: auth::AuthContext,
+                          session: Session,
+                          db: Database,
+                          Json(body): Json<SelectedTracksRequest>| {
+                        let pool = Arc::clone(&pool);
+                        let pool_config = Arc::clone(&pool_config);
+                        async move {
+                            let pg_pool = pool
+                                .get_or_init(|| async {
+                                    sqlx::postgres::PgPoolOptions::new()
+                                        .max_connections(5)
+                                        .connect(&pool_config.database_url)
+                                        .await
+                                        .expect("player pool")
+                                })
+                                .await;
+                            similarity_search_handler(auth_ctx, session, db, pg_pool, body.track_ids, false).await
+                        }
+                    }
+                }),
+                "player_similarity_selection",
             ),
             Route::with_handler_and_name(
                 "/federation/release/resolve",

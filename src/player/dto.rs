@@ -49,7 +49,7 @@ pub(super) struct ArtistRef {
     pub(super) name: String,
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Default, Clone, Serialize, JsonSchema)]
 pub(crate) struct TrackItem {
     pub(crate) id: i64,
     pub(super) content_id: Option<String>,

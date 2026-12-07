@@ -1,0 +1,222 @@
+<script>
+document.addEventListener('alpine:init', () => {
+    const records = new WeakMap();
+    const unavailable = () => document.documentElement.lang.startsWith('ru')
+        ? 'Один из выбранных треков недоступен.' : 'One of the selected tracks is unavailable.';
+    Alpine.store('selection', {
+        root:null, rows:new Set(), busy:false,
+        toggle(list) {
+            const opening = this.root !== list;
+            this.end();
+            if (opening) { this.root = list; list.setAttribute('data-picking',''); }
+        },
+        end() {
+            if (!this.root) return;
+            this.root.removeAttribute('data-picking');
+            for (const row of this.rows) records.get(row).input.checked = false;
+            this.rows.clear();
+            this.root = null;
+        },
+        set(row, checked) {
+            const record = records.get(row);
+            if (!record?.track || row.closest('[x-pick-list]') !== this.root) return;
+            record.input.checked = checked;
+            if (checked) this.rows.add(row);
+            else this.rows.delete(row);
+        },
+        toggleAll() {
+            const visible = Array.from(this.root.querySelectorAll('.pick-row')).filter(row =>
+                !row.closest('[inert],[aria-hidden=true]') && row.getClientRects().length && row.offsetHeight);
+            const checked = visible.some(row => !this.rows.has(row));
+            for (const row of visible) this.set(row, checked);
+        },
+        menu(anchor) {
+            const entries = Array.from(this.root.querySelectorAll('.pick-row'))
+                .filter(row => this.rows.has(row)).map(row => {
+                    const {track,history} = records.get(row);
+                    return {track, history, row, index:row.hasAttribute('data-queue-index') ? Number(row.dataset.queueIndex) : null};
+                });
+            if (entries.length) Alpine.store('trackActions').open(anchor, entries[0].track, null, entries);
+        },
+        async run(action, entries, anchor) {
+            if (this.busy) return;
+            this.busy = true;
+            const library = Alpine.store('library'), queue = Alpine.store('queue'), info = Alpine.store('info');
+            const root = this.root;
+            try {
+                let tracks = entries.map(({track}) => track);
+                if (entries[0].history) tracks = await Alpine.store('listening').tracksFor(tracks);
+                if (this.root !== root) return;
+                tracks = tracks.map(track => {
+                    if (!track?.key?.content_id && !track?.federation_only) return track;
+                    const wire = library.withTrackAvailability(track._federationTrack || track);
+                    return wire.local_track || library.federationQueueTrack(wire);
+                });
+                if (tracks.some(t=>!t || t.unavailable)) throw Error(unavailable());
+                if (action === 'info') return info.browse(tracks);
+                if (action === 'play') return queue.playRelease(tracks,0);
+                if (action === 'queue') return queue.addToEnd(tracks);
+                if (action === 'next') return queue.addNextInQueue(tracks);
+                if (action === 'like') return await library.toggleMixedReleaseLike({tracks});
+                if (action === 'playlist') return Alpine.store('playlists').showSelectionPicker(tracks);
+                if (action === 'remove') {
+                    const indices = entries.map(e=>Number(e.row.dataset.queueIndex));
+                    if (entries.some((e,i)=>!e.row.isConnected || indices[i]<0 || queue.tracks[indices[i]]?.id !== e.track.id)) throw Error(unavailable());
+                    queue.removeMany(indices);
+                    this.end();
+                    return;
+                }
+                if (action === 'download' || action === 'share' || action === 'similar' || action === 'offline') {
+                    const prepared = new Map(), playable = [];
+                    for (const track of tracks) {
+                        let item = track;
+                        if (track.federation_pending && !(Number(track.id)>0)) {
+                            if (!prepared.has(track.content_id)) prepared.set(track.content_id,
+                                await library.playFederatedTrack(track._federationTrack,{playAfterPrepare:false}));
+                            item = prepared.get(track.content_id);
+                            if (!item) throw Error(library.federationFailure(track.content_id)?.message || unavailable());
+                        }
+                        playable.push(item);
+                    }
+                    if (this.root !== root) return;
+                    if (action === 'download') return await this.download(playable);
+                    if (action === 'offline') {
+                        for (const item of playable) await Alpine.store('offline').saveTrack(item);
+                        return;
+                    }
+                    if (action === 'share') return await Alpine.store('sharing').copyTracks(playable, undefined, anchor);
+                    return await library.searchSimilar(playable, {playRadio:true});
+                }
+            } catch (error) {
+                info.open(T.info, error.message || unavailable());
+            } finally { this.busy = false; }
+        },
+        async download(tracks) {
+            const response = await fetch('/api/player/track-archive',{method:'POST',headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({tracks:tracks.map(t=>Number(t.id)<0 ? Number(t.id) : selectionReference(t)),
+                    share_token:SHARE_TOKEN || null})});
+            if (!response.ok) throw Error((await response.json().catch(()=>({}))).error || unavailable());
+            const url = URL.createObjectURL(await response.blob());
+            const link = document.createElement('a');
+            link.href=url; link.download='furumi-tracks.zip'; document.body.append(link); link.click(); link.remove();
+            setTimeout(()=>URL.revokeObjectURL(url),60_000);
+        },
+    });
+
+    Alpine.directive('pick-list',(list,_,{cleanup})=>{
+        const selection = Alpine.store('selection');
+        let hold, pressed, consumed;
+        function cancelHold() { clearTimeout(hold); pressed = null; }
+        function startHold(event) {
+            cancelHold();
+            consumed = null;
+            const row = event.target.closest('.pick-row');
+            const control = event.target.closest('button,a,input,label,[role=button]');
+            if (!event.isPrimary || !['touch','pen'].includes(event.pointerType) || !row ||
+                row.closest('[x-pick-list]') !== list || control && !control.matches('.queue-track-title,.listening-entry-title')) return;
+            pressed = {x:event.clientX, y:event.clientY};
+            hold = setTimeout(() => {
+                if (!row.isConnected) return;
+                if (selection.root !== list) selection.toggle(list);
+                selection.set(row,true);
+                consumed = row;
+            },450);
+        }
+        function moveHold(event) {
+            if (pressed && Math.hypot(event.clientX-pressed.x,event.clientY-pressed.y)>9) cancelHold();
+        }
+        function contextMenu(event) {
+            if (pressed || consumed?.contains(event.target)) event.preventDefault();
+        }
+        const gestures = {pointerdown:startHold, pointermove:moveHold, pointerup:cancelHold,
+            pointercancel:cancelHold, pointerleave:cancelHold, contextmenu:contextMenu};
+        for (const [type,fn] of Object.entries(gestures)) list.addEventListener(type,fn,true);
+        function interact(event) {
+            if (event.type === 'click' && consumed?.contains(event.target)) {
+                consumed = null; event.preventDefault(); event.stopPropagation(); return;
+            }
+            if (selection.root !== list) return;
+            const row = event.target.closest('.pick-row');
+            if (!row || row.closest('[x-pick-list]') !== list) return;
+            if (event.type === 'keydown' && ![' ','Enter'].includes(event.key)) return;
+            if (event.target.closest('.pick-check') && event.type !== 'dblclick') {
+                event.stopPropagation();
+                if (event.type === 'keydown' && event.key === 'Enter') {event.preventDefault();selection.set(row,!selection.rows.has(row));}
+                return;
+            }
+            event.preventDefault(); event.stopPropagation();
+            if (event.type === 'keydown' || (event.type === 'click' && event.detail < 2)) selection.set(row,!selection.rows.has(row));
+        }
+        const events = ['click','dblclick','keydown','dragstart'];
+        for (const type of events) list.addEventListener(type,interact,true);
+        cleanup(()=>{cancelHold();
+            for (const [type,fn] of Object.entries(gestures)) list.removeEventListener(type,fn,true);
+            for (const type of events) list.removeEventListener(type,interact,true); if (selection.root===list) selection.end();});
+    });
+
+    Alpine.directive('locate-playing',(scroller,_,{effect,cleanup})=>{
+        const wrapper = document.createElement('div'), button = document.createElement('button');
+        wrapper.className = 'playing-locator';
+        button.type = 'button';
+        button.textContent = '{{ t.player_locate_track }}';
+        button.hidden = true;
+        wrapper.append(button); scroller.append(wrapper);
+        const queueView = scroller.classList.contains('queue-tracks');
+        let frame, target;
+        const observer = new IntersectionObserver(([entry]) => {
+            if (entry?.target === target) button.hidden = entry.isIntersecting || !target.getClientRects().length;
+        }, {root:scroller, threshold:0});
+        function locate() {
+            frame = 0;
+            const playing = Alpine.store('player').currentTrack;
+            let next;
+            if (playing && queueView) next = scroller.querySelector('.queue-track.current');
+            if (playing && !queueView) {
+                for (const row of scroller.querySelectorAll('.pick-row')) {
+                    const track = records.get(row)?.track;
+                    if (!track || row.closest('[inert],[aria-hidden=true]')) continue;
+                    const id = records.get(row).history ? track.track_id : track.id;
+                    const content = track.content_id || track.key?.content_id;
+                    if (!(id != null && id === playing.id || content && content === playing.content_id)) continue;
+                    if (!row.offsetHeight) continue;
+                    next ??= row;
+                    if (playing.playlist_track_id && playing.playlist_track_id === track.playlist_track_id) {next=row;break;}
+                }
+            }
+            if (next === target) return;
+            observer.disconnect(); button.hidden = true; target = next;
+            if (target) observer.observe(target);
+        }
+        const schedule = () => {if (!frame) frame = requestAnimationFrame(locate);};
+        const changes = new MutationObserver(mutations => {
+            if (mutations.some(m => m.type === 'attributes' ? m.target.matches('.queue-track,[aria-hidden],[inert]') :
+                [...m.addedNodes,...m.removedNodes].some(n => n.nodeType === 1 && n !== wrapper))) schedule();
+        });
+        changes.observe(scroller,{childList:true,subtree:true,attributes:true,attributeFilter:queueView?['data-queue-index','class']:['inert','aria-hidden']});
+        effect(()=>{ Alpine.store('player').currentTrack; Alpine.store('library').view; schedule(); });
+        button.addEventListener('click',()=>target?.scrollIntoView({
+            block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',
+        }));
+        cleanup(()=>{observer.disconnect();changes.disconnect();cancelAnimationFrame(frame);wrapper.remove();});
+    });
+
+    Alpine.directive('pick-row',(row,{expression,modifiers},{evaluateLater,effect,cleanup})=>{
+        const selection = Alpine.store('selection'), read = evaluateLater(expression);
+        const label = document.createElement('label'), input = document.createElement('input');
+        label.className='pick-check'; input.type='checkbox'; label.append(input); row.append(label);
+        const record = {input,history:modifiers.includes('history'),track:null};
+        records.set(row,record);
+        input.addEventListener('change',()=>selection.set(row,input.checked));
+        effect(()=>read(track=>{
+            const selectable = !!track && !track.podcast && !track.podcast_source && !track.unavailable;
+            const key = track?.id ?? track?.key?.content_id ?? track?.content_id;
+            if (record.key !== key || !selectable) { selection.rows.delete(row); input.checked=false; }
+            record.key=key; record.track=selectable ? track : null;
+            label.hidden=!selectable;
+            row.classList.toggle('pick-row',selectable);
+            input.setAttribute('aria-label',track?.title || track?.metadata?.title || '{{ t.player_select_tracks }}');
+        }));
+        cleanup(()=>{selection.rows.delete(row);records.delete(row);});
+    });
+});
+</script>

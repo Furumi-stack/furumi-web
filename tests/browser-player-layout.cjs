@@ -9,12 +9,16 @@ async function checkCompactBar(page) {
  const viewport = page.viewportSize();
  const rect = await bar.boundingBox();
  const content = await page.locator('#center-scroll').boundingBox();
- const narrow = viewport.width <= 640;
- assert.ok(rect.height <= (narrow ? 112 : 72), `compact bar height at ${viewport.width}px: ${rect.height}`);
- near(rect.y + rect.height, viewport.height, 'player stays at the bottom');
+ const narrow = viewport.width < 740;
+ const tablet = !narrow && viewport.width <= 900;
+ const bottom = narrow ? (await page.locator('.player-touch-nav').boundingBox()).y : viewport.height;
+ assert.ok(rect.height <= (narrow || tablet ? 104 : 72), `compact bar height at ${viewport.width}px: ${rect.height}`);
+ near(rect.y + rect.height, bottom, 'player stays above navigation');
  near(content.y + content.height, rect.y, 'library meets the player without overlap or a gap');
- for (const selector of ['.player-cover', '.player-track-title', '.player-btn-prev', '.player-btn-play',
-  '.player-btn-next', '.lyrics-toggle', '.volume-btn', '.player-right > .queue-toggle-btn', '.device-picker', '.progress-bar']) {
+ const selectors = ['.player-cover', '.player-btn-play', '.player-right > .queue-toggle-btn', viewport.width <= 900 ? '.touch-track-title' : '.player-track-title'];
+ selectors.push('.player-btn-prev', '.player-btn-next', '.player-btn-shuffle', '.player-btn-repeat', '.progress-bar');
+ if (!narrow) selectors.push('.lyrics-toggle', '.volume-btn', '.device-picker');
+ for (const selector of selectors) {
   assert.ok(await bar.locator(selector).isVisible(), `compact bar shows ${selector} at ${viewport.width}px`);
  }
  const controls = await bar.evaluate(el => [...el.querySelectorAll('button, input, .progress-bar')]
@@ -24,26 +28,30 @@ async function checkCompactBar(page) {
    const r = item.getBoundingClientRect();
    const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
    return {name:item.getAttribute('aria-label') || item.title || item.className,
-    left:r.left, right:r.right, top:r.top, bottom:r.bottom, reachable:item.contains(hit)};
+    hit:hit?.outerHTML.slice(0,200), left:r.left, right:r.right, top:r.top, bottom:r.bottom, reachable:item.contains(hit)};
   }));
  for (const control of controls) {
   assert.ok(control.left >= -1 && control.right <= viewport.width + 1 &&
    control.top >= rect.y - 1 && control.bottom <= viewport.height + 1,
    `${control.name} is inside the compact bar at ${viewport.width}px`);
-  assert.ok(control.reachable, `${control.name} can be hit at ${viewport.width}px`);
+  assert.ok(control.reachable, `${control.name} can be hit at ${viewport.width}px; intercepted by ${control.hit}`);
  }
  const centerY = box => box.y + box.height / 2;
  const transport = await bar.locator('.player-btn-play').boundingBox();
  const queueButton = bar.getByRole('button',{name:'Queue',exact:true});
  const tools = await queueButton.boundingBox();
  const cover = await bar.locator('.player-cover').boundingBox();
- near(centerY(transport), centerY(tools), 'transport and secondary tools share a row');
- assert.ok(transport.x + transport.width <= tools.x, 'transport is to the left of the secondary tools');
- if (narrow) {
-  assert.ok(cover.y + cover.height <= transport.y + 1, 'narrow player has a separate compact track row');
-  assert.ok(transport.width >= 36 && transport.height >= 36, 'primary playback control keeps a touch target');
- } else near(centerY(cover), centerY(transport), 'wide player uses a single row');
+ if (!narrow) {
+  near(centerY(transport), centerY(tools), 'transport and secondary tools share a row');
+  assert.ok(transport.x + transport.width <= tools.x, 'transport is to the left of the secondary tools');
+ }
+ near(centerY(cover), centerY(transport), 'metadata and transport share a row');
+ if (narrow || tablet) assert.ok(transport.width >= 48 && transport.height >= 48, 'primary playback control keeps a touch target');
  const seek = bar.getByRole('slider').and(bar.locator('.progress-bar'));
+ if(narrow){
+  const box=await seek.boundingBox();
+  assert.ok(box.height>=48 && box.width>=140,'compact scrubber has a usable touch area');
+ }
  const initial = await seek.evaluate(el => {
   const player = Alpine.store('player');
   return {value:Number(el.value), time:player.currentTime, progress:player.progress,
@@ -51,6 +59,10 @@ async function checkCompactBar(page) {
  });
  near(initial.value, initial.time, 'seek thumb matches current playback time');
  near(initial.fraction * 100, initial.progress, 'seek fill matches current playback time');
+ await page.evaluate(()=>{Alpine.store('player').duration=0;});
+ await page.waitForFunction(()=>document.querySelector('.progress-bar').disabled);
+ await page.evaluate(d=>{Alpine.store('player').duration=d;},initial.duration);
+ await page.waitForFunction(()=>Number(document.querySelector('.progress-bar').value)===Alpine.store('player').currentTime);
  await seek.focus();
  assert.ok(await seek.evaluate(el => document.activeElement === el), 'seek is keyboard accessible');
  await page.evaluate(() => {
@@ -69,6 +81,7 @@ async function checkCompactBar(page) {
   await seek.click({position:{x: Math.round(bounds.width / 2), y: Math.max(1, Math.floor(bounds.height / 2))}});
   const fraction = await page.evaluate(() => window.lastPlayerSeek / Alpine.store('player').duration);
   assert.ok(Math.abs(fraction - 0.5) < 0.03, `seeking halfway targets half the duration: ${fraction}`);
+  if (narrow) await bar.locator('.touch-track-title').click();
   const volume = bar.getByRole('slider').and(bar.locator('.volume-slider'));
   if (!(await volume.isVisible())) await bar.locator('.volume-btn').click();
   const oldVolume = await page.evaluate(() => Alpine.store('player').volume);
@@ -89,6 +102,7 @@ async function checkCompactBar(page) {
    player.progress = progress;
   }, initial);
  }
+ if (narrow) await page.locator('.player-bar.mobile-expanded').waitFor({state:'detached'});
  await page.evaluate(() => {
   const player = Alpine.store('player');
   window.layoutTrack = player.currentTrack;
@@ -99,6 +113,43 @@ async function checkCompactBar(page) {
  near((await queueButton.boundingBox()).x, tools.x, 'empty state preserves the tool columns');
  await page.evaluate(() => { Alpine.store('player').currentTrack = window.layoutTrack; });
  await bar.locator('.player-current-track').waitFor();
+}
+async function checkPlayerSwipe(page) {
+ const cdp=await page.context().newCDPSession(page);
+ const bar=page.locator('.player-bar'), full=bar.locator('.mobile-full-player');
+ const touch=(type,x,y)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:x==null?[]:[{x,y}]});
+ const settled=()=>page.waitForFunction(()=>!document.querySelector('.player-bar').getAnimations().length);
+ async function open(){
+  await bar.locator('.touch-track-title').tap();
+  await page.waitForSelector('.player-bar.mobile-expanded');await settled();
+ }
+ try{
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await open();
+  const art=await full.locator('.player-cover').boundingBox();
+  const x=Math.round(art.x+art.width/2),y=Math.round(art.y+art.height/2);
+  await touch('touchStart',x,y);await touch('touchMove',x,y+65);
+  near((await bar.boundingBox()).y,65,'expanded surface follows finger');
+  await page.waitForTimeout(140);await touch('touchEnd');await settled();
+  near((await bar.boundingBox()).y,0,'short slow drag settles back');
+  await touch('touchStart',x,y);await touch('touchMove',x,y+95);await touch('touchCancel');await settled();
+  near((await bar.boundingBox()).y,0,'cancelled gesture returns to rest');
+  await touch('touchStart',x,y);await touch('touchMove',x,y+30);await touch('touchMove',x,y+85);await touch('touchEnd');
+  await page.locator('.player-bar.mobile-expanded').waitFor({state:'detached'});
+  await open();
+  await touch('touchStart',x,y);await touch('touchMove',x,y+210);await page.waitForTimeout(140);await touch('touchEnd');
+  await page.locator('.player-bar.mobile-expanded').waitFor({state:'detached'});
+  await open();
+  await full.locator('.touch-now-heading').evaluate(el=>el.style.minHeight='900px');
+  await touch('touchStart',x,320);await touch('touchMove',x,240);await touch('touchMove',x,150);await touch('touchEnd');
+  await page.waitForFunction(()=>document.querySelector('.mobile-full-player').scrollTop>0);
+  near((await bar.boundingBox()).y,0,'upward gesture scrolls the content');
+  await full.locator('.touch-now-heading').evaluate(el=>el.style.removeProperty('min-height'));
+  await full.locator('.mobile-player-collapse-btn').tap();
+  await page.locator('.player-bar.mobile-expanded').waitFor({state:'detached'});
+ }finally{
+  await cdp.detach();await page.emulateMedia({reducedMotion:'reduce'});
+ }
 }
 async function checkRowMenu(page, row, track) {
  const more=row.locator('.track-more-btn'),menu=page.locator('.track-action-menu:visible');
@@ -185,10 +236,10 @@ async function checkRowMenu(page, row, track) {
     await queueMenu.locator('[data-action="info"]').click();
     await page.locator('.info-modal').getByText(tracks[0].title,{exact:true}).waitFor();
     await page.locator('.info-modal-head button').click();
-    await queued.locator('.queue-track-remove').click();
+    await queued.locator('.track-more-btn').click();
+    await queueMenu.locator('[data-action="remove"]').click();
     await page.locator('.queue-panel .queue-track[data-queue-index="0"]').waitFor({state:'detached'});
-    if(viewport.width===320)await page.locator('.queue-backdrop').click({position:{x:4,y:4}});
-    else await queueButton.click();
+    await page.locator('.queue-close-wrap button').click();
    }
    if(viewport.width===1440){
     const title=row.locator('.track-title');
@@ -210,9 +261,10 @@ async function checkRowMenu(page, row, track) {
    await row.locator('.lyrics-presence').waitFor({state:'hidden'});
    near((await pop.boundingBox()).x,initial.x,'popularity must not move');near((await heart.boundingBox()).x,heartBefore.x,'other actions must not move');
    await page.evaluate(()=>Alpine.store('library').currentPlaylist.tracks[0].has_lyrics=true);await row.locator('.lyrics-presence').waitFor({state:'visible'});
-   assert.equal(await page.locator('.lyrics-toggle:visible').count(),1,'only one player lyrics button');
+   assert.equal(await page.locator('.lyrics-toggle:visible').count(),viewport.width<740?0:1,'lyrics move to the full player on phones');
    const current=page.locator('.player-current-track');
    const similar=current.getByRole('button',{name:'Find similar tracks',exact:true});
+   if(viewport.width>900){
    const bounds=await current.boundingBox(),button=await similar.boundingBox();
    assert.ok(button&&button.x>=bounds.x && button.x+button.width<=bounds.x+bounds.width+1,
     `similarity button fits the now-playing area at ${viewport.width}px: ${JSON.stringify({button,bounds})}`);
@@ -220,12 +272,14 @@ async function checkRowMenu(page, row, track) {
     const neighbor=await current.locator(selector).boundingBox();
     assert.ok(neighbor.x+neighbor.width<=button.x+1 || button.x+button.width<=neighbor.x+1,'similarity button does not overlap '+selector);
    }
+   }
    const actions=await row.locator('.track-actions').boundingBox(),info=await row.locator('.playlist-track-info').boundingBox(),rowBox=await row.boundingBox();
    assert.ok(actions.y>=rowBox.y&&actions.y+actions.height<=rowBox.y+rowBox.height+1,'actions stay inside row');
    near(actions.y+actions.height/2,info.y+info.height/2,'playlist actions share title row');
    assert.ok(actions.x>=0&&actions.x+actions.width<=viewport.width,'actions fit viewport');
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'no horizontal page overflow');
    await checkCompactBar(page);
+   if(viewport.width===390)await checkPlayerSwipe(page);
    if(viewport.width>900){
     const duration=await row.locator('.track-duration').boundingBox();assert.ok(actions.x+actions.width<=duration.x+1,'actions do not overlap duration');
    }
@@ -236,7 +290,7 @@ async function checkRowMenu(page, row, track) {
    const editingActions=await row.locator('.track-actions').boundingBox(),editingInfo=await row.locator('.playlist-track-info').boundingBox();
    near(editingActions.y+editingActions.height/2,editingInfo.y+editingInfo.height/2,'editing actions stay in title row');
    if(viewport.width<=900){
-    await page.locator('.player-cover').click();await page.waitForSelector('.player-bar.mobile-expanded');
+    await page.locator('.touch-track-title').click();await page.waitForSelector('.player-bar.mobile-expanded');
     assert.equal(await page.locator('.lyrics-toggle:visible').count(),1,'expanded player has one lyrics button');
     const expandedButtons=await page.locator('.player-buttons').boundingBox();assert.ok(expandedButtons.x>=-1&&expandedButtons.x+expandedButtons.width<=viewport.width+1,`expanded transport buttons fit viewport: ${JSON.stringify({viewport,expandedButtons})}`);
     const full=page.locator('.mobile-full-player');

@@ -1,0 +1,24 @@
+<table class="info-table">
+    <tbody>
+        <template x-for="(row, idx) in detailRows" :key="row.label + '-' + idx">
+            <tr>
+                <th x-text="row.label"></th>
+                <td>
+                    <template x-if="typeof row.run === 'function'"><button class="info-link" type="button" @click="activateDetail(row)" x-text="row.value"></button></template>
+                    <template x-if="row.links && row.links.length">
+                        <div class="info-link-list">
+                            <template x-for="(link, idx) in row.links" :key="link.href + '-' + idx">
+                                <a :class="link.href && 'info-link'" :href="link.href" :target="link.external ? '_blank' : null" :rel="link.external ? 'noopener noreferrer' : null"
+                                   @click="if (!link.external && $store.library.followsHere($event)) followDetail(link)"
+                                   x-text="link.label"></a>
+                            </template>
+                        </div>
+                    </template>
+                    <template x-if="(!row.links || !row.links.length) && !row.run">
+                        <span x-text="row.value"></span>
+                    </template>
+                </td>
+            </tr>
+        </template>
+    </tbody>
+</table>

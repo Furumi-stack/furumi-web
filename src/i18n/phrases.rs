@@ -500,6 +500,16 @@ translations! {
     player_shared_playlist:  "Shared playlist"                 , "Общий плейлист";
     player_jam_play_on_this_device: "Play on this device"      , "Играть на этом устройстве";
     player_queue:            "Queue"                           , "Очередь";
+    player_now_playing:      "Now playing"                     , "Сейчас играет";
+    player_up_next:          "Up next"                         , "Дальше";
+    player_queue_history:    "Previously played"               , "История";
+    player_back: "Back", "Назад";
+    player_queue_removed: "Removed from queue", "Удалено из очереди";
+    player_undo: "Undo", "Отменить";
+    player_locate_track: "Go to playing track", "К играющему треку";
+    player_select_tracks: "Select tracks", "Выбрать треки";
+    player_select_visible: "Select all visible tracks", "Выбрать все видимые треки";
+    player_search_tab:       "Search"                          , "Поиск";
     player_next:             "Next"                            , "Далее";
     player_previous:         "Previous"                        , "Назад";
     player_clear:            "Clear"                           , "Очистить";
