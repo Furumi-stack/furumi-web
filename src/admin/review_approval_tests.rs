@@ -89,6 +89,19 @@ async fn review_approval_requires_audio_and_moves_relative_uploads() -> anyhow::
     );
     assert!(!stale_review.claim_for_processing(&pool, None).await?);
 
+    let recognized_by = format!("local/{}:Q6_K", "long-model-id".repeat(12));
+    for model in ["previous-model", &recognized_by] {
+        let batch = crate::agent::normalize::BatchNormalizeResult {
+            results: Vec::new(),
+            model: model.to_owned(),
+            file_count: 1,
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            duration_ms: 20,
+        };
+        review.record_recognition(&pool, &fields, &batch).await?;
+    }
+
     // Fail just this upload's catalog insert after the mover publishes its
     // collision-suffixed file. The next approval starts with an empty inbox.
     let constraint = format!("fail_insert_{}", &sha[..16]);
@@ -124,14 +137,25 @@ async fn review_approval_requires_audio_and_moves_relative_uploads() -> anyhow::
     assert!(!approved.claim_for_processing(&pool, None).await?);
     // A retry after the inbox file was consumed must keep a single playable track.
     finalize_review_approval(&db, &pool, &config, &mut review, &fields, false).await?;
-    let paths: Vec<String> = sqlx::query_scalar(
-        "SELECT m.file_path FROM furumusic__track t JOIN furumusic__media_file m
-         ON m.id = t.audio_file_id WHERE m.sha256_hash = $1",
+    let tracks: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT m.file_path, t.model_name, r.model_name, a.model_name
+         FROM furumusic__track t JOIN furumusic__media_file m ON m.id=t.audio_file_id
+         JOIN furumusic__release r ON r.id=t.release_id
+         JOIN furumusic__track_artist ta ON ta.track_id=t.id
+         JOIN furumusic__artist a ON a.id=ta.artist_id WHERE m.sha256_hash=$1",
     )
     .bind(&sha)
     .fetch_all(&pool)
     .await?;
-    assert_eq!(paths, [moved.strip_prefix(&library)?.to_str().unwrap()]);
+    assert_eq!(
+        tracks,
+        [(
+            moved.strip_prefix(&library)?.to_str().unwrap().to_owned(),
+            recognized_by.clone(),
+            recognized_by.clone(),
+            recognized_by,
+        )]
+    );
     assert_eq!(std::fs::read(&destination)?, b"another recording");
     assert_eq!(std::fs::read(&moved)?, bytes);
     assert!(!source.exists());

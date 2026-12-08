@@ -464,6 +464,11 @@ impl App for AdminApp {
                 "admin_v2_settings",
             ),
             Route::with_handler_and_name(
+                "/v2/api/settings/models",
+                get(v2::settings_models),
+                "admin_v2_settings_models",
+            ),
+            Route::with_handler_and_name(
                 "/v2/api/settings/probe",
                 get(move |session: Session, db: Database| async move {
                     v2::settings_probe(session, db).await

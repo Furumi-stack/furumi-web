@@ -586,11 +586,10 @@ For ambiguous requests, ask a concrete question in message/questions and preserv
         .timeout(std::time::Duration::from_secs(180))
         .build()?;
     for attempt in 0..2 {
-        let mut request = client.post(format!("{}/v1/chat/completions", config.agent_llm_url.trim_end_matches('/')))
+        let request = crate::agent::llm_request(
+            &client, reqwest::Method::POST, &config.agent_llm_url, "chat/completions", &config.agent_llm_auth,
+        )?
             .json(&serde_json::json!({"model":config.agent_llm_model,"messages":messages,"response_format":{"type":"json_object"},"stream":false,"temperature":0.1,"max_tokens":16384,"reasoning_effort":"none","chat_template_kwargs":{"enable_thinking":false}}));
-        if !config.agent_llm_auth.is_empty() {
-            request = request.header("Authorization", &config.agent_llm_auth);
-        }
         let response = request.send().await?.error_for_status()?;
         let value: serde_json::Value = response.json().await?;
         anyhow::ensure!(
@@ -897,7 +896,7 @@ fn normalize_model_plan(
     }
 
     let mut result: Plan = serde_json::from_value(value)?;
-    // Avoid rewriting metadata (and clearing model provenance) for no-op rows
+    // Avoid rewriting metadata for no-op rows
     // that the model included only to provide context.
     result.artists.retain(|edit| {
         !snapshot
@@ -1616,7 +1615,7 @@ pub(super) async fn apply(
     let result: anyhow::Result<(Snapshot, Vec<i64>)> = async {
         let mut new_ids = HashMap::new();
         for edit in &body.plan.artists {
-            sqlx::query("UPDATE furumusic__artist SET name=$1, name_sort=$2, model_name=NULL, updated_at=$3 WHERE id=$4")
+            sqlx::query("UPDATE furumusic__artist SET name=$1, name_sort=$2, updated_at=$3 WHERE id=$4")
                 .bind(edit.name.trim()).bind(edit.name.trim().to_lowercase()).bind(&timestamp).bind(edit.id).execute(&mut *conn).await?;
         }
         for edit in &body.plan.releases {
@@ -1626,7 +1625,7 @@ pub(super) async fn apply(
                 new_ids.insert(edit.key.clone().unwrap(), id); id
             };
             if edit.id.is_some() {
-                sqlx::query("UPDATE furumusic__release SET title=$1,title_sort=$2,release_type=$3,year=$4,model_name=NULL,updated_at=$5 WHERE id=$6")
+                sqlx::query("UPDATE furumusic__release SET title=$1,title_sort=$2,release_type=$3,year=$4,updated_at=$5 WHERE id=$6")
                     .bind(edit.title.trim()).bind(edit.title.trim().to_lowercase()).bind(&edit.release_type).bind(edit.year).bind(&timestamp).bind(id).execute(&mut *conn).await?;
             }
             replace_release_artists(conn, id, &edit.artist_ids).await?;
@@ -1635,7 +1634,7 @@ pub(super) async fn apply(
         affected_releases.extend(new_ids.values().copied());
         for edit in &body.plan.tracks {
             let release_id = if let Some(id) = edit.target_release.strip_prefix("existing:") { id.parse::<i64>()? } else { *new_ids.get(edit.target_release.strip_prefix("new:").unwrap_or("")).ok_or_else(|| anyhow::anyhow!("new release missing"))? };
-            sqlx::query("UPDATE furumusic__track SET title=$1,title_sort=$2,release_id=$3,track_number=$4,disc_number=$5,year=$6,model_name=NULL,updated_at=$7 WHERE id=$8")
+            sqlx::query("UPDATE furumusic__track SET title=$1,title_sort=$2,release_id=$3,track_number=$4,disc_number=$5,year=$6,updated_at=$7 WHERE id=$8")
                 .bind(edit.title.trim()).bind(edit.title.trim().to_lowercase()).bind(release_id).bind(edit.track_number).bind(edit.disc_number).bind(edit.year).bind(&timestamp).bind(edit.id).execute(&mut *conn).await?;
             replace_track_artists(conn, edit.id, &edit.artist_ids).await?;
             if let Some(old) = body.snapshot.tracks.iter().find(|x| x.id == edit.id) {

@@ -3084,7 +3084,34 @@ pub mod db_migrations {
         const OPERATIONS: &'static [Operation] = &[Operation::custom(add_download_history).build()];
     }
 
+    #[cot::db::migrations::migration_op]
+    async fn widen_model_names(ctx: migrations::MigrationContext<'_>) -> cot::db::Result<()> {
+        for table in ["artist", "release", "track", "processing_stats"] {
+            ctx.db
+                .raw(&format!(
+                    "ALTER TABLE furumusic__{table} ALTER COLUMN model_name TYPE text"
+                ))
+                .await?;
+        }
+        ctx.db.raw("CREATE INDEX idx_processing_stats_latest ON furumusic__processing_stats (pending_review_id, id DESC)").await?;
+        Ok(())
+    }
+
+    #[derive(Debug, Copy, Clone)]
+    pub struct M0064WidenModelNames;
+    impl migrations::Migration for M0064WidenModelNames {
+        const APP_NAME: &'static str = "furumusic";
+        const MIGRATION_NAME: &'static str = "m_0064_widen_model_names";
+        const DEPENDENCIES: &'static [migrations::MigrationDependency] =
+            &[migrations::MigrationDependency::migration(
+                "furumusic",
+                "m_0063_download_history",
+            )];
+        const OPERATIONS: &'static [Operation] = &[Operation::custom(widen_model_names).build()];
+    }
+
     pub const MIGRATIONS: &[&SyncDynMigration] = &[
+        &M0064WidenModelNames,
         &M0063DownloadHistory,
         &M0062RepairLikeAliases,
         &M0061AddPlaylistArtwork,

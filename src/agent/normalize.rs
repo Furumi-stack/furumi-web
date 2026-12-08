@@ -68,7 +68,7 @@ async fn call_llm_chat(
     base_url: &str,
     model: &str,
     messages: &[ChatMessage],
-    auth: Option<&str>,
+    auth: &str,
 ) -> anyhow::Result<(String, String, ChatUsage)> {
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
@@ -90,9 +90,14 @@ async fn call_llm_chat(
         },
     };
 
-    let url = format!("{}/v1/chat/completions", base_url.trim_end_matches('/'));
+    let req = super::llm_request(
+        &client,
+        reqwest::Method::POST,
+        base_url,
+        "chat/completions",
+        auth,
+    )?;
     tracing::info!(
-        %url,
         model,
         message_count = messages.len(),
         timeout_secs = LLM_REQUEST_TIMEOUT_SECS,
@@ -101,11 +106,7 @@ async fn call_llm_chat(
     );
 
     let start = std::time::Instant::now();
-    let mut req = client.post(&url).json(&request);
-    if let Some(auth_header) = auth {
-        req = req.header("Authorization", auth_header);
-    }
-    let resp = req.send().await.map_err(|error| {
+    let resp = req.json(&request).send().await.map_err(|error| {
         let elapsed_secs = start.elapsed().as_secs();
         let message = if error.is_timeout() {
             format!(
@@ -130,7 +131,11 @@ async fn call_llm_chat(
         .json()
         .await
         .context("Failed to decode LLM chat response")?;
-    let resp_model = chat_resp.model.unwrap_or_else(|| model.to_owned());
+    let resp_model = super::response_model(chat_resp.model.as_deref(), model).to_owned();
+    anyhow::ensure!(
+        !resp_model.is_empty(),
+        "LLM returned no model ID for recognition"
+    );
     let usage = chat_resp.usage.unwrap_or_default();
     let content = chat_resp
         .choices
@@ -169,6 +174,7 @@ pub struct BatchNormalizeResult {
     /// (filename, normalized_fields) pairs.
     pub results: Vec<(String, NormalizedFields)>,
     pub model: String,
+    pub file_count: usize,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub duration_ms: u64,
@@ -349,7 +355,7 @@ pub async fn normalize_batch(
     similar_artists: &[SimilarArtist],
     similar_releases: &[SimilarRelease],
     folder_ctx: Option<&FolderContext>,
-) -> anyhow::Result<BatchNormalizeResult> {
+) -> anyhow::Result<Vec<BatchNormalizeResult>> {
     // Estimate tokens
     let estimated = estimate_batch_tokens(
         system_prompt,
@@ -358,6 +364,28 @@ pub async fn normalize_batch(
         similar_releases,
         folder_ctx,
     );
+
+    // Keep each response with its own model and usage when the batch splits.
+    let split_batch = |mut files: Vec<BatchFileInput>| async move {
+        let right = files.split_off(files.len() / 2);
+        let mut batches = Vec::new();
+        for half in [files, right] {
+            let results = Box::pin(normalize_batch(
+                llm_url,
+                llm_model,
+                llm_auth,
+                system_prompt,
+                context_limit,
+                half,
+                similar_artists,
+                similar_releases,
+                folder_ctx,
+            ))
+            .await?;
+            batches.extend(results);
+        }
+        Ok(batches)
+    };
 
     // If over 80% of context limit and more than 1 file, split
     let limit_80 = context_limit * 80 / 100;
@@ -369,47 +397,7 @@ pub async fn normalize_batch(
             file_count = files.len(),
             "Batch too large, splitting in half"
         );
-        let mid = files.len() / 2;
-        let mut files_vec = files;
-        let right = files_vec.split_off(mid);
-        let left = files_vec;
-
-        let left_result = Box::pin(normalize_batch(
-            llm_url,
-            llm_model,
-            llm_auth,
-            system_prompt,
-            context_limit,
-            left,
-            similar_artists,
-            similar_releases,
-            folder_ctx,
-        ))
-        .await?;
-
-        let right_result = Box::pin(normalize_batch(
-            llm_url,
-            llm_model,
-            llm_auth,
-            system_prompt,
-            context_limit,
-            right,
-            similar_artists,
-            similar_releases,
-            folder_ctx,
-        ))
-        .await?;
-
-        // Merge results
-        let mut results = left_result.results;
-        results.extend(right_result.results);
-        return Ok(BatchNormalizeResult {
-            results,
-            model: left_result.model,
-            prompt_tokens: left_result.prompt_tokens + right_result.prompt_tokens,
-            completion_tokens: left_result.completion_tokens + right_result.completion_tokens,
-            duration_ms: left_result.duration_ms + right_result.duration_ms,
-        });
+        return split_batch(files).await;
     }
 
     // Build and send
@@ -428,17 +416,7 @@ pub async fn normalize_batch(
     ];
 
     let start = std::time::Instant::now();
-    let call_result = call_llm_chat(
-        llm_url,
-        llm_model,
-        &messages,
-        if llm_auth.is_empty() {
-            None
-        } else {
-            Some(llm_auth)
-        },
-    )
-    .await;
+    let call_result = call_llm_chat(llm_url, llm_model, &messages, llm_auth).await;
     let duration_ms = start.elapsed().as_millis() as u64;
 
     // If LLM error and batch > 1, try splitting (handles context overflow errors)
@@ -457,46 +435,7 @@ pub async fn normalize_batch(
                     file_count = files.len(),
                     "LLM error suggests context overflow, splitting batch: {e}"
                 );
-                let mid = files.len() / 2;
-                let mut files_vec = files;
-                let right = files_vec.split_off(mid);
-                let left = files_vec;
-
-                let left_result = Box::pin(normalize_batch(
-                    llm_url,
-                    llm_model,
-                    llm_auth,
-                    system_prompt,
-                    context_limit,
-                    left,
-                    similar_artists,
-                    similar_releases,
-                    folder_ctx,
-                ))
-                .await?;
-                let right_result = Box::pin(normalize_batch(
-                    llm_url,
-                    llm_model,
-                    llm_auth,
-                    system_prompt,
-                    context_limit,
-                    right,
-                    similar_artists,
-                    similar_releases,
-                    folder_ctx,
-                ))
-                .await?;
-
-                let mut results = left_result.results;
-                results.extend(right_result.results);
-                return Ok(BatchNormalizeResult {
-                    results,
-                    model: left_result.model,
-                    prompt_tokens: left_result.prompt_tokens + right_result.prompt_tokens,
-                    completion_tokens: left_result.completion_tokens
-                        + right_result.completion_tokens,
-                    duration_ms: left_result.duration_ms + right_result.duration_ms,
-                });
+                return split_batch(files).await;
             }
             return Err(e);
         }
@@ -535,13 +474,14 @@ pub async fn normalize_batch(
         }
     };
 
-    Ok(BatchNormalizeResult {
+    Ok(vec![BatchNormalizeResult {
         results,
         model: resp_model,
+        file_count: files.len(),
         prompt_tokens,
         completion_tokens,
         duration_ms,
-    })
+    }])
 }
 
 /// Parse a batch JSON array response from the LLM.
@@ -602,37 +542,34 @@ fn parse_batch_response(
 
     // Build a map of filename → NormalizedFields
     let mut results = Vec::with_capacity(files.len());
-    let mut matched = std::collections::HashSet::new();
+    let mut missing: std::collections::HashSet<_> =
+        files.iter().map(|file| file.filename.as_str()).collect();
 
-    for item in &items {
-        let filename = match &item.filename {
-            Some(f) => f.clone(),
-            None => continue,
+    for item in items {
+        let Some(filename) = item.filename else {
+            continue;
         };
+        if !missing.remove(filename.as_str()) {
+            continue;
+        }
         let fields = NormalizedFields {
-            title: item.title.clone(),
-            artist: item.artist.clone(),
-            album: item.album.clone(),
+            title: item.title,
+            artist: item.artist,
+            album: item.album,
             year: item.year,
             track_number: item.track_number,
-            genre: item.genre.clone(),
-            featured_artists: item.featured_artists.clone(),
-            release_type: item.release_type.clone(),
+            genre: item.genre,
+            featured_artists: item.featured_artists,
+            release_type: item.release_type,
             confidence: item.confidence,
-            notes: item.notes.clone(),
+            notes: item.notes,
         };
-        matched.insert(filename.clone());
         results.push((filename, fields));
     }
 
     // Warn about files the LLM missed
-    for f in files {
-        if !matched.contains(&f.filename) {
-            tracing::warn!(
-                filename = %f.filename,
-                "LLM batch response missing result for file"
-            );
-        }
+    for filename in missing {
+        tracing::warn!(filename, "LLM batch response missing result for file");
     }
 
     Ok(results)
@@ -658,6 +595,7 @@ mod tests {
             },
         ];
         let response = r#"{"results":[
+            {"filename":"outside-this-batch.mp3","artist":"Other"},
             {"filename":"02 - Two.mp3","artist":"Artist B","album":"Album B","year":2020},
             {"filename":"01 - One.mp3","artist":"Artist A","album":"Album A","year":2002}
         ]}"#;
@@ -665,6 +603,7 @@ mod tests {
             .unwrap()
             .into_iter()
             .collect();
+        assert_eq!(results.len(), 2);
         assert_eq!(results["01 - One.mp3"].artist.as_deref(), Some("Artist A"));
         assert_eq!(results["01 - One.mp3"].album.as_deref(), Some("Album A"));
         assert_eq!(results["01 - One.mp3"].year, Some(2002));
@@ -727,10 +666,11 @@ mod tests {
                     .unwrap();
                 payload
             });
-            let (content, model, usage) = call_llm_chat(&url, "local-model", &[], None)
+            let (content, model, usage) = call_llm_chat(&format!("{url}/v1/"), "local-alias", &[], "")
                 .await
                 .unwrap();
             let payload = server.await.unwrap();
+            assert_eq!(payload["model"], "local-alias");
             assert_eq!(payload["reasoning_effort"], "none");
             assert_eq!(payload["chat_template_kwargs"]["enable_thinking"], false);
             assert_eq!(payload["response_format"]["type"], "json_object");

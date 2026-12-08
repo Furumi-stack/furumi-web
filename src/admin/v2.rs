@@ -1198,15 +1198,13 @@ async fn finalize_review_approval(
 ) -> anyhow::Result<()> {
     let context: serde_json::Value =
         serde_json::from_str(review.context_json_str()).unwrap_or_default();
-    let stats = crate::scheduler::ProcessingStats::get_by_review_id(db, review.id_val())
-        .await
-        .unwrap_or(None);
-    let model_name = stats.as_ref().map(|s| s.model_name.to_string());
+    let stats = load_review_stats(pool, vec![review.id_val()]).await?;
+    let model_name = stats.get(&review.id_val()).map(|s| s.model_name.as_str());
     use crate::jobs::inbox_process::ReviewApproval;
     let approval = if import_separately {
-        ReviewApproval::Separate(model_name.as_deref())
+        ReviewApproval::Separate(model_name)
     } else {
-        ReviewApproval::Check(model_name.as_deref())
+        ReviewApproval::Check(model_name)
     };
 
     crate::jobs::inbox_process::finalize_approved(
@@ -1657,6 +1655,30 @@ pub async fn federation_connect(
         Ok(peer) => Json(serde_json::json!({ "connected": peer })).into_response(),
         Err(err) => Ok(json_error(StatusCode::BAD_REQUEST, &format!("{err:#}"))),
     }
+}
+
+pub async fn settings_models(
+    session: Session,
+    db: Database,
+) -> cot::Result<cot::response::Response> {
+    if let Err(response) = require_admin_json(&session, &db).await {
+        return Ok(response);
+    }
+    let (config, _) = AppConfig::load_with_db(&db).await;
+    let models = if config.agent_llm_url.trim().is_empty() {
+        Vec::new()
+    } else {
+        match agent::discover_models(&config.agent_llm_url, &config.agent_llm_auth).await {
+            Ok(models) => models,
+            Err(error) => {
+                return Ok(json_error(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("Could not list LLM models: {error:#}"),
+                ));
+            }
+        }
+    };
+    Json(models).into_response()
 }
 
 pub async fn settings_probe(
@@ -3289,9 +3311,10 @@ async fn load_review_stats(
         return Ok(HashMap::new());
     }
     let rows = sqlx::query_as::<_, ReviewStatsRow>(
-        "SELECT pending_review_id, model_name::text AS model_name, llm_duration_ms, \
+        "SELECT DISTINCT ON (pending_review_id) pending_review_id, model_name, llm_duration_ms, \
                 prompt_tokens, completion_tokens \
-         FROM furumusic__processing_stats WHERE pending_review_id = ANY($1)",
+         FROM furumusic__processing_stats WHERE pending_review_id = ANY($1) \
+         ORDER BY pending_review_id, id DESC",
     )
     .bind(&ids)
     .fetch_all(pool)

@@ -125,7 +125,7 @@ use crate::agent::mover;
 use crate::agent::normalize::BatchFileInput;
 use crate::config::AppConfig;
 use crate::music::{Artist, MediaFile, Release, ReleaseArtist, Track, TrackArtist};
-use crate::scheduler::{Job, JobContext, JobLog, JobRun, PendingReview, ProcessingStats};
+use crate::scheduler::{Job, JobContext, JobLog, JobRun, PendingReview};
 
 const AUDIO_EXTENSIONS: &[&str] = &[
     "mp3", "flac", "ogg", "opus", "aac", "m4a", "wav", "ape", "wv", "wma", "tta", "aiff", "aif",
@@ -676,14 +676,15 @@ async fn process_folder_batch(
         .collect();
 
     let system_prompt = include_str!("../../prompts/normalize_batch.txt");
-    let context_limit = config.agent_context_limit;
-
+    // An orchestrator can drain the inbox for hours. Pick up a model switch
+    // between batches while keeping each batch on the connection it started with.
+    let (llm_config, _) = AppConfig::load_with_db(db).await;
     let llm_result = crate::agent::normalize::normalize_batch(
-        &config.agent_llm_url,
-        &config.agent_llm_model,
-        &config.agent_llm_auth,
+        &llm_config.agent_llm_url,
+        &llm_config.agent_llm_model,
+        &llm_config.agent_llm_auth,
         system_prompt,
-        context_limit,
+        llm_config.agent_context_limit,
         batch_files,
         &all_similar_artists,
         &all_similar_releases,
@@ -691,7 +692,7 @@ async fn process_folder_batch(
     )
     .await;
 
-    let batch_result = match llm_result {
+    let batches = match llm_result {
         Ok(r) => r,
         Err(e) => {
             crate::metrics::record_agent_failed("llm");
@@ -713,25 +714,23 @@ async fn process_folder_batch(
         }
     };
 
-    log.info(&format!(
-        "Phase 3 done: LLM returned {} results in {}ms (model={}, tokens={}/{})",
-        batch_result.results.len(),
-        batch_result.duration_ms,
-        batch_result.model,
-        batch_result.prompt_tokens,
-        batch_result.completion_tokens,
-    ));
+    let mut result_map = HashMap::new();
+    for batch in &batches {
+        log.info(&format!(
+            "LLM returned {} results in {}ms (model={}, tokens={}/{})",
+            batch.results.len(),
+            batch.duration_ms,
+            batch.model,
+            batch.prompt_tokens,
+            batch.completion_tokens,
+        ));
+        for (filename, fields) in &batch.results {
+            result_map.insert(filename, (fields, batch));
+        }
+    }
 
     // Phase 4: Match results to files and finalize
     log.info("Phase 4: finalizing...");
-
-    // Build lookup map: filename → NormalizedFields
-    let result_map: HashMap<String, NormalizedFields> = batch_result.results.into_iter().collect();
-
-    let llm_model = &batch_result.model;
-    let prompt_per_file = batch_result.prompt_tokens / prepared.len().max(1) as u64;
-    let completion_per_file = batch_result.completion_tokens / prepared.len().max(1) as u64;
-    let duration_per_file = batch_result.duration_ms as i64 / prepared.len().max(1) as i64;
 
     let mut ok_count = merged_count;
     let mut fail_count = failed_reviews.len() as u64;
@@ -739,8 +738,8 @@ async fn process_folder_batch(
     for mut p in prepared {
         let filename = &p.filename;
 
-        let normalized = match result_map.get(filename) {
-            Some(n) => n,
+        let (normalized, batch) = match result_map.get(filename) {
+            Some(&result) => result,
             None => {
                 let msg = format!("LLM returned no result for \"{filename}\"");
                 log.error(&msg);
@@ -750,18 +749,13 @@ async fn process_folder_batch(
             }
         };
 
-        // Record processing stats
-        let _ = ProcessingStats::create(
-            db,
-            p.review.id_val(),
-            llm_model,
-            duration_per_file,
-            prompt_per_file as i64,
-            completion_per_file as i64,
-        )
-        .await;
-
-        let result_json = serde_json::to_string(normalized).unwrap_or_default();
+        if let Err(error) = p.review.record_recognition(pool, normalized, batch).await {
+            let msg = format!("{filename}: could not save recognition: {error:#}");
+            log.error(&msg);
+            let _ = p.review.set_failed(db, &msg).await;
+            fail_count += 1;
+            continue;
+        }
         let confidence = normalized.confidence.unwrap_or(0.0);
         crate::metrics::observe_agent_confidence(confidence);
 
@@ -783,9 +777,6 @@ async fn process_folder_batch(
             feat,
         ));
 
-        p.review.result_json = Some(result_json);
-        let _ = p.review.save(db).await;
-
         if confidence >= config.agent_confidence_threshold {
             match finalize_approved(
                 db,
@@ -794,7 +785,7 @@ async fn process_folder_batch(
                 p.review.input_path_str(),
                 normalized,
                 &p.context,
-                ReviewApproval::Check(Some(llm_model)),
+                ReviewApproval::Check(Some(&batch.model)),
             )
             .await
             {

@@ -10,6 +10,13 @@
 - Desktop/mobile lyrics view following playback, individual track previews,
   availability icons, and local version editing in the admin track editor.
 
+## v0.16.9 — 2026-12-08
+
+- Admin → Settings → Agent lists models from the configured LLM server and
+  shows their load status when available. Choose a model and save to switch.
+- Reviews and newly imported artists, releases and tracks retain the model ID
+  from the response that recognized each file, including after a retry.
+
 ## v0.16.8 — 2026-12-08
 
 - The compact player keeps playback and seeking within reach on phones and

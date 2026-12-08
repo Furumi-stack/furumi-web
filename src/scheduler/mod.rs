@@ -462,14 +462,37 @@ impl PendingReview {
         self.save(db).await
     }
 
-    pub async fn set_result_json(
+    pub async fn record_recognition(
         &mut self,
-        db: &Database,
-        result_json: String,
-    ) -> cot::db::Result<()> {
+        pool: &sqlx::PgPool,
+        fields: &crate::agent::dto::NormalizedFields,
+        batch: &crate::agent::normalize::BatchNormalizeResult,
+    ) -> anyhow::Result<()> {
+        let result_json = serde_json::to_string(fields)?;
+        let now = now_iso();
+        let files = batch.file_count as u64;
+        // The metadata and its model must survive a retry or restart together.
+        sqlx::query_scalar::<_, i64>(
+            "WITH recognized AS (
+                UPDATE furumusic__pending_review SET result_json=$2, updated_at=$3
+                WHERE id=$1 AND status='processing' RETURNING id
+             )
+             INSERT INTO furumusic__processing_stats
+                (pending_review_id, model_name, llm_duration_ms, prompt_tokens, completion_tokens, created_at)
+             SELECT id, $4, $5, $6, $7, $3 FROM recognized RETURNING id",
+        )
+        .bind(self.id_val())
+        .bind(&result_json)
+        .bind(now.as_str())
+        .bind(&batch.model)
+        .bind((batch.duration_ms / files) as i64)
+        .bind((batch.prompt_tokens / files) as i64)
+        .bind((batch.completion_tokens / files) as i64)
+        .fetch_one(pool)
+        .await?;
         self.result_json = Some(result_json);
-        self.updated_at = now_iso();
-        self.save(db).await
+        self.updated_at = now;
+        Ok(())
     }
 
     pub async fn set_failed(&mut self, db: &Database, error: &str) -> cot::db::Result<()> {
@@ -727,53 +750,6 @@ impl PendingReview {
 
     pub fn created_at_str(&self) -> &str {
         &self.created_at
-    }
-}
-
-// ---------------------------------------------------------------------------
-// ProcessingStats — per-file LLM processing statistics
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone)]
-#[cot::db::model]
-pub struct ProcessingStats {
-    #[model(primary_key)]
-    pub id: Auto<i64>,
-    pub pending_review_id: i64,
-    pub model_name: LimitedString<128>,
-    pub llm_duration_ms: i64,
-    pub prompt_tokens: i64,
-    pub completion_tokens: i64,
-    pub created_at: LimitedString<32>,
-}
-
-impl ProcessingStats {
-    pub async fn create(
-        db: &Database,
-        pending_review_id: i64,
-        model_name: &str,
-        llm_duration_ms: i64,
-        prompt_tokens: i64,
-        completion_tokens: i64,
-    ) -> cot::db::Result<Self> {
-        let mut stats = Self {
-            id: Auto::auto(),
-            pending_review_id,
-            model_name: LimitedString::new(model_name).unwrap(),
-            llm_duration_ms,
-            prompt_tokens,
-            completion_tokens,
-            created_at: now_iso(),
-        };
-        stats.insert(db).await?;
-        Ok(stats)
-    }
-
-    pub async fn get_by_review_id(db: &Database, review_id: i64) -> cot::db::Result<Option<Self>> {
-        let all = cot::db::query!(ProcessingStats, $pending_review_id == review_id)
-            .all(db)
-            .await?;
-        Ok(all.into_iter().next())
     }
 }
 

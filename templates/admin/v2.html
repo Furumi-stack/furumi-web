@@ -743,15 +743,31 @@
                                         <span class="source-pill" :class="sourceClass('agent_llm_url')" x-text="settingSource('agent_llm_url')"></span>
                                     </label>
                                     <input x-model="settingsDraft.agent_llm_url" />
-                                    <div class="setting-help">Base URL of an OpenAI-compatible service. The agent sends chat requests to its <code>/v1/chat/completions</code> endpoint.</div>
+                                    <div class="setting-help">OpenAI-compatible server URL, for example <code>http://localhost:8080/v1</code>.</div>
                                 </div>
                                 <div class="setting-field">
-                                    <label>
+                                    <label :for="showLlmModelList ? 'llm-model-list' : 'llm-model-id'">
                                         <span>LLM model</span>
                                         <span class="source-pill" :class="sourceClass('agent_llm_model')" x-text="settingSource('agent_llm_model')"></span>
                                     </label>
-                                    <input x-model="settingsDraft.agent_llm_model" />
-                                    <div class="setting-help">Model identifier sent to the configured LLM service, for example the name exposed by your local model server.</div>
+                                    <div class="llm-model-picker">
+                                        <select id="llm-model-list" x-show="showLlmModelList"
+                                            :disabled="settingSource('agent_llm_model') === 'env'"
+                                            @change="if ($el.value) settingsDraft.agent_llm_model = $el.value; else { manualLlmModel = true; $nextTick(() => $refs.llmModelId.focus()) }">
+                                            <option value="" :selected="!settingsDraft.agent_llm_model">Enter model ID…</option>
+                                            <template x-for="model in llmModelOptions" :key="model.id">
+                                                <option :value="model.id" :selected="model.id === settingsDraft.agent_llm_model"
+                                                    x-text="model.status ? model.id + ' · ' + model.status : model.id"></option>
+                                            </template>
+                                        </select>
+                                        <input id="llm-model-id" x-ref="llmModelId" x-show="!showLlmModelList"
+                                            x-model="settingsDraft.agent_llm_model" :disabled="settingSource('agent_llm_model') === 'env'" />
+                                        <button type="button" class="icon-btn" title="Refresh models" aria-label="Refresh models"
+                                            @click="loadLlmModels()" :disabled="llmModelsLoading || llmConnectionEdited || !settingsDraft.agent_llm_url">
+                                            <i data-lucide="refresh-cw"></i>
+                                        </button>
+                                    </div>
+                                    <div class="setting-help" role="status" x-text="llmModelHelp"></div>
                                 </div>
                                 <div class="setting-field">
                                     <label>
@@ -1255,7 +1271,7 @@
                                 <div class="toolbar" style="margin-top:14px">
                                     <button class="btn" type="button" @click="loadSettingsProbe()" :disabled="settingsProbeLoading">
                                         <i data-lucide="activity"></i>
-                                        Test agent
+                                        Test saved model
                                     </button>
                                 </div>
                             </div>
@@ -2236,7 +2252,11 @@ function adminV2() {
             youtube_cookie_id: ''
         },
         settingsProbe: { status: 'idle', ok: false },
-        settingsProbeLoading: false,
+        llmModels: [],
+        llmModelsLoading: false,
+        llmModelsError: '',
+        llmModelsRequest: 0,
+        manualLlmModel: false,
         federationStatus: {},
         federationLoading: false,
         federationTicket: '',
@@ -2383,12 +2403,10 @@ function adminV2() {
                 if (updateRoute) this.setRoute('#settings');
                 await this.loadSettings();
                 await Promise.allSettled([
+                    this.loadLlmModels(),
                     this.loadFederation(false),
                     this.loadSimilarity(false)
                 ]);
-                if (!this.settingsProbe.status || this.settingsProbe.status === 'idle') {
-                    await this.loadSettingsProbe(false);
-                }
             } else if (this.activeView === 'statistics') {
                 if (updateRoute) this.setRoute('#statistics');
                 this.statisticsSetPeriod();
@@ -2798,8 +2816,16 @@ function adminV2() {
 
         async loadSettings(showErrors = true) {
             try {
+                const previous = this.settings.values || {};
                 this.settings = await this.request(`${this.apiBase}/settings`);
                 const values = this.settings.values || {};
+                if (['agent_llm_url', 'agent_llm_auth'].some(key => values[key] !== previous[key])) {
+                    this.llmModels = [];
+                    this.llmModelsRequest++;
+                }
+                if (['agent_enabled', 'agent_llm_model', 'agent_llm_url', 'agent_llm_auth'].some(key => values[key] !== previous[key])) {
+                    this.settingsProbe = { status: 'idle', ok: false };
+                }
                 this.settingsDraft = Object.assign({}, this.settingsDraft, values, {
                     download_proxies: Array.isArray(values.download_proxies)
                         ? values.download_proxies.map(proxy => ({ ...proxy }))
@@ -2809,6 +2835,49 @@ function adminV2() {
                 if (showErrors) this.showToast(error.message);
             } finally {
                 this.icons();
+            }
+        },
+
+        get llmConnectionEdited() {
+            return ['agent_llm_url', 'agent_llm_auth'].some(key =>
+                this.settingsDraft[key].trim() !== (this.settings.values?.[key] || '').trim());
+        },
+
+        get showLlmModelList() {
+            return this.llmModels.length > 0 && !this.manualLlmModel && !this.llmConnectionEdited;
+        },
+
+        get llmModelOptions() {
+            const id = this.settingsDraft.agent_llm_model;
+            return id && !this.llmModels.some(model => model.id === id)
+                ? [{ id, status: 'configured' }, ...this.llmModels]
+                : this.llmModels;
+        },
+
+        get llmModelHelp() {
+            if (this.settingSource('agent_llm_model') === 'env') return 'Unset FURU_AGENT_LLM_MODEL to switch models here.';
+            if (this.llmConnectionEdited) return 'Save the connection settings to discover models.';
+            if (this.llmModelsLoading) return 'Loading models…';
+            if (this.llmModelsError) return this.llmModelsError;
+            if (!this.llmModels.length && this.settings.values?.agent_llm_url) return 'No models listed. Enter a model ID or refresh.';
+            return '';
+        },
+
+        async loadLlmModels() {
+            const request = ++this.llmModelsRequest;
+            this.llmModelsError = '';
+            this.manualLlmModel = false;
+            this.llmModelsLoading = !!this.settings.values?.agent_llm_url;
+            if (!this.llmModelsLoading) return;
+            try {
+                const models = await this.request(`${this.apiBase}/settings/models`, { cache: 'no-store' });
+                if (request === this.llmModelsRequest) this.llmModels = models;
+            } catch (error) {
+                if (request !== this.llmModelsRequest) return;
+                this.llmModels = [];
+                this.llmModelsError = error.message;
+            } finally {
+                if (request === this.llmModelsRequest) this.llmModelsLoading = false;
             }
         },
 
@@ -2917,9 +2986,10 @@ function adminV2() {
                     method: 'POST',
                     body: JSON.stringify(this.settingsDraft)
                 });
+                const connectionEdited = this.llmConnectionEdited;
                 await this.loadSettings(false);
-                await this.loadFederation(false);
-                await this.loadSimilarity(false);
+                if (connectionEdited) this.loadLlmModels();
+                await Promise.allSettled([this.loadFederation(false), this.loadSimilarity(false)]);
                 this.showToast('Settings saved');
             } catch (error) {
                 this.showToast(error.message);
@@ -2929,15 +2999,9 @@ function adminV2() {
             }
         },
 
-        async openSettings() {
+        openSettings() {
             this.activeView = 'settings';
-            this.setRoute('#settings');
-            await this.loadSettings();
-            await this.loadFederation(false);
-            await this.loadSimilarity(false);
-            if (!this.settingsProbe.status || this.settingsProbe.status === 'idle') {
-                await this.loadSettingsProbe(false);
-            }
+            return this.activateCurrentView();
         },
 
         async loadFederation(showErrors = true) {
@@ -3077,15 +3141,21 @@ function adminV2() {
             });
         },
 
-        async loadSettingsProbe(showErrors = true) {
-            this.settingsProbeLoading = true;
+        get settingsProbeLoading() {
+            return this.settingsProbe.status === 'checking';
+        },
+
+        async loadSettingsProbe() {
+            this.settingsProbe = { status: 'checking', ok: false };
+            const pending = this.settingsProbe;
             try {
-                this.settingsProbe = await this.request(`${this.apiBase}/settings/probe`);
+                const result = await this.request(`${this.apiBase}/settings/probe`);
+                if (this.settingsProbe === pending) this.settingsProbe = result;
             } catch (error) {
+                if (this.settingsProbe !== pending) return;
                 this.settingsProbe = { status: 'error', ok: false, error: error.message };
-                if (showErrors) this.showToast(error.message);
+                this.showToast(error.message);
             } finally {
-                this.settingsProbeLoading = false;
                 this.icons();
             }
         },
