@@ -19,6 +19,7 @@ pub mod client;
 pub mod devices;
 mod lyrics;
 mod receive;
+pub(crate) use receive::CachedAudioSource;
 mod serve;
 mod similarity;
 mod storage;
@@ -288,7 +289,7 @@ pub struct Federation {
     save_on_listen: std::sync::atomic::AtomicBool,
     content_cache: std::sync::Mutex<HashMap<i64, (String, String)>>,
     content_pending: std::sync::Mutex<HashSet<i64>>,
-    prepared_cache: std::sync::Mutex<HashMap<String, (PathBuf, String)>>,
+    prepared_cache: std::sync::Mutex<HashMap<String, receive::CachedAudio>>,
     lyrics_slots: tokio::sync::Semaphore,
     lyrics_attempts: std::sync::Mutex<HashMap<i64, std::time::Instant>>,
     artwork_cache: std::sync::Mutex<HashMap<String, CachedArtwork>>,

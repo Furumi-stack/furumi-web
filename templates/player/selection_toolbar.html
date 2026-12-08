@@ -4,7 +4,7 @@
             title="{{ t.player_select_tracks }}" @click="$store.selection.toggle(list)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="m7.5 12 3 3 6-7"/></svg>
     </button>
-    <div class="selection-tools" x-show="picking" x-cloak x-transition.opacity.duration.140ms>
+    <div class="selection-tools" inert :inert="!picking" :aria-hidden="!picking">
         <button type="button" @click="$store.selection.toggleAll()" aria-label="{{ t.player_select_visible }}" title="{{ t.player_select_visible }}">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16V4a1 1 0 0 1 1-1h12"/><rect x="7" y="7" width="14" height="14" rx="3"/><path d="m10 14 2.5 2.5 5-6"/></svg>
         </button>

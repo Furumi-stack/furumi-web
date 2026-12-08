@@ -26,6 +26,8 @@ async function setup(browser, options) {
         if (hostname === 'artwork.test' && pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
         if (hostname === 'cdn.jsdelivr.net' && pathname.includes('alpine')) return route.fulfill({ contentType: 'application/javascript', body: alpine });
         if (route.request().resourceType() === 'image') return route.fulfill({ contentType: 'image/svg+xml', body: artwork });
+        if (pathname.startsWith('/api/player/likes/toggle/')) return route.fulfill({json:{liked:true,track_ids:[1]}});
+        if (pathname.startsWith('/api/player/similarity/')) return route.fulfill({json:{tracks:[],federation_tracks:[]}});
         if (pathname === '/api/player/artists') return route.fulfill({ json: { items: [], total: 0, has_more: false } });
         return route.fulfill({ json: [] });
     });
@@ -46,14 +48,28 @@ async function viewer(browser,width) {
     assert.equal(await preview.getByRole('link',{name:'example.test'}).getAttribute('href'),'https://example.test/recording');
     const image=preview.locator('img[src="/api/player/cover/10/large"]');
     const box=await image.boundingBox();
-    assert.ok(box.width>250 && Math.abs(box.x+box.width/2-width/2)<2);
-    if(width<740)assert.ok(Math.abs(box.width-width)<2);
+    assert.ok(box.width <= 104 && box.width >= 72, 'track details and actions fit beside compact artwork');
+    await preview.getByRole('button',{name:'Album cover'}).click();
+    assert.ok((await image.boundingBox()).width > 250, 'cover can still be inspected at full size');
+    await preview.getByRole('button',{name:'Album cover'}).click();
+    const like = preview.getByRole('button',{name:'Like',exact:true});
+    await like.click();
+    assert.equal(await like.getAttribute('aria-pressed'),'true');
+    await preview.getByRole('button',{name:'Add to Playlist'}).click();
+    await page.waitForFunction(()=>Alpine.store('playlists').picker?.trackIds[0]===1);
+    await page.getByRole('button',{name:'Cancel',exact:true}).click();
+    await cover.click();
+    await preview.getByRole('button',{name:'Find similar tracks'}).click();
+    await page.waitForURL('**/#similar/1');
+    await page.locator('.similarity-source').getByRole('button',{name:'Play · Track 1'}).waitFor();
+    assert.equal(await preview.isVisible(),false);
+    await cover.click();
     const shared='/api/player/shares/test-token/cover/2';
     await setTrack(page,2,shared);
     await preview.locator('img[src="'+shared+'"]').waitFor();
     await preview.getByRole('heading',{name:'Track 2'}).waitFor();
     await setTrack(page,3,null);
-    assert.equal(await preview.locator('figure').count(),0);
+    assert.equal(await preview.locator('.artwork-stage').count(),0);
     await preview.getByRole('heading',{name:'Track 3'}).waitFor();
     await page.keyboard.press('Escape');
     await preview.waitFor({state:'hidden'});
@@ -116,8 +132,7 @@ async function artworkLoading(browser) {
         headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
     });
     try {
-        await viewer(browser,1366);
-        await viewer(browser,390);
+        for (const width of [1366,820,390,320]) await viewer(browser,width);
         await artworkLoading(browser);
         console.log('Player artwork preview, touch, loading, fallback and fade checks passed.');
     } finally {

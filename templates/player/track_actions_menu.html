@@ -13,12 +13,12 @@
         {{ t.player_track_info }}
     </button>
     {% if !guest %}
-    <button data-online-only type="button" data-action="like" :hidden="!menu.batch && (!menu.historyItem || !menu.localId)" @click="menu.run('like')" :aria-pressed="$store.likes.has(menu.localId)">
+    <button data-online-only type="button" data-action="like" :hidden="!menu.quickActions || (!menu.batch && !menu.localId && !menu.track?._federationTrack)" @click="menu.run('like')" :aria-pressed="$store.library.searchTrackLiked(menu.track)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.7 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.7 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8z"/></svg>
         {{ t.player_like }}
     </button>
     {% endif %}
-    <button type="button" data-action="next" :hidden="!menu.batch && !menu.historyItem" @click="menu.run('next')">
+    <button type="button" data-action="next" :hidden="!menu.quickActions" @click="menu.run('next')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h13M3 12h9M3 18h13m1-10 5 4-5 4z"/></svg>
         {{ t.player_play_next }}
     </button>

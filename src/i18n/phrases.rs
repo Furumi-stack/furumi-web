@@ -398,8 +398,9 @@ translations! {
     player_playlist_search:  "Search this playlist"             , "Поиск по плейлисту";
     player_clear_playlist_search: "Clear playlist search"       , "Очистить поиск по плейлисту";
     player_playlist_no_matches: "No matching tracks"            , "Подходящих треков нет";
-    player_search_similar_to: "Search similar to:"                , "Поиск похожих на:";
     player_find_similar:      "Find similar tracks"                , "Найти похожие треки";
+    player_similarity_sources: "Similar to"                       , "Похожие на";
+    player_similarity_searching: "Searching peers…"                , "Поиск у пиров…";
     player_similarity_failed: "Similarity search failed"           , "Не удалось найти похожие треки";
     player_connection_lost: "Server connection lost"             , "Нет соединения с сервером";
     player_connection_lost_detail: "Player cannot reach the server. Retrying..." , "Плеер не может связаться с сервером. Повторяю...";
@@ -408,8 +409,9 @@ translations! {
     player_new_playlist:     "New Playlist"                    , "Новый плейлист";
     player_sidebar_pin:      "Pin to sidebar"                   , "Закрепить в меню";
     player_sidebar_unpin:    "Unpin from sidebar"               , "Открепить из меню";
+    player_edit_shortcuts:   "Edit shortcuts"                   , "Изменить закрепления";
     player_reorder_pin:      "Move shortcut"                    , "Переместить в меню";
-    player_reorder_hint:     "Drag or use the up and down arrows", "Перетащите или нажмите стрелку вверх или вниз";
+    player_reorder_hint:     "Drag or use the arrow keys", "Перетащите или используйте клавиши со стрелками";
     player_pin_removed:      "Unpinned"                         , "Откреплено";
     player_pin_undo:         "Undo"                             , "Отменить";
     player_pin_failed:       "Could not update this shortcut."   , "Не удалось обновить закрепление.";

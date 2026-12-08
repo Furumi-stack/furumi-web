@@ -110,7 +110,10 @@
                         </div>
                     </section>
                     <section x-pick-list class="listening-panel listening-rank-panel" x-show="listens.overview.plays">
-                        <h2 x-text="listens.text('top')"></h2>
+                        <div class="section-selection-head">
+                            <h2 x-text="listens.text('top')"></h2>
+                            <template x-if="listens.kind === 'tracks'">{% include "player/selection_toolbar.html" %}</template>
+                        </div>
                         <div class="listening-rank-kinds" role="group" :aria-label="listens.text('rankBy')">
                             <template x-for="kind in ['artists','tracks','releases']" :key="kind">
                                 <button type="button" :aria-pressed="kind === listens.kind" @click="listens.setKind(kind)" x-text="listens.text(kind)"></button>
@@ -118,7 +121,6 @@
                         </div>
                         <p class="listening-notice" role="status" x-show="listens.rankedKind !== listens.kind" x-text="listens.text('loading')"></p>
                         <p class="listening-notice" x-show="listens.rankedKind === listens.kind && !listens.overview.ranking.length" x-text="listens.text('emptyRank')"></p>
-                        <template x-if="listens.kind === 'tracks'">{% include "player/selection_toolbar.html" %}</template>
                         <ol class="listening-ranks">
                             <template x-for="(item,index) in (listens.rankedKind === listens.kind ? listens.overview.ranking : [])" :key="index">
                                 <li x-pick-row.history="listens.kind === 'tracks' ? item : null"><span class="listening-rank-no" aria-hidden="true" x-text="index+1"></span>
@@ -146,12 +148,17 @@
         </template>
         <template x-if="listens.tab === 'history' && listens.history && !listens.loading && !listens.error">
             <div x-pick-list>
-                {% include "player/selection_toolbar.html" %}
+                <div class="section-selection-head" x-show="listens.groups.length">
+                    <h2><span x-text="listens.groups.length ? listens.date(listens.groups[0].day) : ''"></span>
+                        <small x-show="listens.day" x-text="listens.playCount(listens.history.total)"></small>
+                    </h2>
+                    {% include "player/selection_toolbar.html" %}
+                </div>
                 <p class="listening-notice" x-show="!listens.groups.length"
                    x-text="listens.text(listens.day ? 'emptyDay' : 'emptyHistory')"></p>
                 <template x-for="group in listens.groups" :key="group.day">
                     <section class="listening-history-group">
-                        <h2><span x-text="listens.date(group.day)"></span>
+                        <h2 x-show="group.day !== listens.groups[0]?.day"><span x-text="listens.date(group.day)"></span>
                             <small x-show="listens.day" x-text="listens.playCount(listens.history.total)"></small>
                         </h2>
                         <ul>

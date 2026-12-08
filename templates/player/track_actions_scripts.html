@@ -2,6 +2,7 @@
 document.addEventListener('alpine:init', () => {
     Alpine.store('trackActions', {
         anchor: null, track: null, historyItem: null, batch: null,
+        get quickActions() { return !!(this.batch || this.historyItem || this.anchor?.closest('[data-track-quick-actions]')); },
         get queueIndex() {
             const row = this.anchor?.closest('.queue-track[data-queue-index]');
             return row ? Number(row.dataset.queueIndex) : -1;
@@ -66,13 +67,13 @@ document.addEventListener('alpine:init', () => {
                         ? library.openFederationTrackInfo(track._federationTrack) : library.openTrackInfo(track);
                 case 'queue': return Alpine.store('queue').addToEnd([track]);
                 case 'playlist':
-                    return localId ? Alpine.store('playlists').showPicker([localId])
-                        : Alpine.store('playlists').showFederationPicker(track._federationTrack);
+                    return library.addTrackToPlaylist(track);
                 case 'share': return Alpine.store('sharing').copyTrack(track, anchor);
                 case 'download': return library.downloadTrack(track);
                 case 'offline': return Alpine.store('offline').saveTrack(track);
                 case 'similar': return library.searchSimilar(track);
-                case 'like': return Alpine.store('likes').toggle(localId);
+                case 'like': return library.toggleTrackLike(track);
+                case 'next': return Alpine.store('queue').addNextInQueue([track]);
             }
         },
     });

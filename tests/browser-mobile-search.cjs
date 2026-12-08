@@ -50,7 +50,7 @@ const near=(a,b,message)=>assert.ok(Math.abs(a-b)<1,`${message}: ${a} vs ${b}`);
     near((await input.boundingBox()).x,original.x,'blur restores position');near((await panel.boundingBox()).height,panelBefore.height,'header height remains stable');
     await page.emulateMedia({reducedMotion:'reduce'});assert.equal(await page.locator('.search-field').evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
    }else{near((await input.boundingBox()).width,original.width,'larger screens retain normal search width');}
-   const nav=page.locator(width<=900?'.player-touch-nav':'.sidebar-left');
+   const nav=page.locator('.music-nav');
    const search=input,catalog=nav.getByRole('link',{name:'Catalog',exact:true});
    await search.click();await page.getByRole('heading',{name:'Search',exact:true}).waitFor();
    await input.fill('blue & green');await input.press('Enter');

@@ -1,13 +1,15 @@
 <section x-pick-list class="artist-release-group artist-top-tracks" x-data="artistPopularTracks" :class="{'artist-top-folding':folding}"
          x-effect="setTracks($store.library.currentArtist?.top_tracks)">
     <h2 class="artist-release-group-title" x-ref="heading">{{ t.player_top_tracks }}</h2>
-    {% include "player/selection_toolbar.html" %}
-    <div class="track-list-header">
-        <span>#</span>
-        <span>{{ t.player_title }}</span>
-        <span></span>
-        <span></span>
-        <span style="text-align:right">{{ t.player_duration }}</span>
+    <div class="track-table-head">
+        {% include "player/selection_toolbar.html" %}
+        <div class="track-list-header">
+            <span aria-hidden="true" class="track-index-label">#</span>
+            <span class="track-column-title">{{ t.player_title }}</span>
+            <span></span>
+            <span></span>
+            <span style="text-align:right">{{ t.player_duration }}</span>
+        </div>
     </div>
     <div id="artist-popular-tracks">
         <template x-for="track in previewRows" :key="track.id">

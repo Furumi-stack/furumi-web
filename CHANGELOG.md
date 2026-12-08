@@ -10,6 +10,18 @@
 - Desktop/mobile lyrics view following playback, individual track previews,
   availability icons, and local version editing in the admin track editor.
 
+## v0.16.10 — 2026-12-08
+
+- Pinned playlists, artists and releases open directly from the iPad sidebar
+  and the scrolling phone navigation. Editing shortcuts stays in place.
+- Similar-track searches show each source recording above the results. Play a
+  source, open its artist, or use its track actions.
+- The current track's cover opens a compact player card with playback, likes,
+  similar tracks, queue, playlist and sharing actions. Tap the cover again to
+  enlarge it.
+- Track selection shares the table header. Its count and actions stay in reach
+  while scrolling. Release pages group playback and library actions together.
+
 ## v0.16.9 — 2026-12-08
 
 - Admin → Settings → Agent lists models from the configured LLM server and

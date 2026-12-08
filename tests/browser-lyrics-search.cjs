@@ -38,7 +38,7 @@ const track=id=>({id,title:'Winter song',artists:[{id:1,name:'Artist'}],featured
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'no horizontal overflow');
    await input.fill('new words');await page.waitForFunction(()=>Alpine.store('library').searchQuery==='new words');await page.waitForTimeout(2000);
    assert.equal(queries.length,2,'idle triggers one request');
-   const nav=page.locator(width<=900?'.player-touch-nav':'.sidebar-left');
+   const nav=page.locator('.music-nav');
    await nav.getByRole('link',{name:'Catalog',exact:true}).click();
    await page.waitForFunction(()=>Alpine.store('library').view==='artists');
    await input.click();

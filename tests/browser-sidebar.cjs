@@ -86,8 +86,9 @@ async function checkCollection(browser) {
     await page.close();
 }
 
-async function checkSidebar(browser, mobile) {
-    const page = await browser.newPage({ viewport: { width: mobile ? 375 : 1280, height: 800 } });
+async function checkSidebar(browser, width) {
+    const mobile = width < 1000;
+    const page = await browser.newPage({ viewport: { width, height: 1000 }, hasTouch: mobile });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', route => {
@@ -100,13 +101,13 @@ async function checkSidebar(browser, mobile) {
             '/api/player/listening': {plays:0, tracks:0, listened_seconds:0, ranking:[], daily:[]},
             '/api/player/playlists': [likes, owned], '/api/player/playlists/-1': { ...likes, tracks: [] },
             '/api/player/pins': mobile ? [pin] : [],
+            '/api/player/releases/9': {id:9,title:pin.title,artists:[],tracks:[],uploaders:[]},
         };
         return route.fulfill({ json: responses[url.pathname] || [] });
     });
     await page.goto('http://sidebar.test/');
-    const menuButton = page.locator('.mobile-library-btn');
-    const nav = page.locator(mobile ? 'dialog .music-nav' : '.sidebar-left .music-nav');
-    if (mobile) await menuButton.click();
+    const nav = page.locator('.music-nav');
+    assert.equal(await nav.count(), 1);
     await nav.getByRole('link', { name: mobile ? pin.title : owned.title }).waitFor();
     if (!mobile) {
         assert.equal(await nav.locator('.shortcut-pin-grip:visible, .shortcut-unpin:visible').count(), 0,
@@ -118,17 +119,19 @@ async function checkSidebar(browser, mobile) {
     await page.waitForURL('**/#playlist/-1');
     await page.waitForFunction(() => Alpine.store('library').currentPlaylist?.id === -1);
     if (mobile) {
-        await page.locator('dialog').waitFor({ state: 'detached' });
-        await menuButton.click();
-        await page.locator('dialog:modal').waitFor();
-        await nav.getByRole('link', { name: /Liked songs/ }).click();
-        await page.locator('dialog').waitFor({ state: 'detached' });
-        assert.equal(new URL(page.url()).hash, '#playlist/-1');
-        await menuButton.click();
-        await page.locator('dialog:modal').waitFor();
-        await page.keyboard.press('Escape');
-        await page.locator('dialog').waitFor({ state: 'detached' });
-        assert.ok(await menuButton.evaluate(element => element === document.activeElement));
+        const link = nav.getByRole('link', {name: pin.title});
+        assert.equal(await nav.locator('.shortcut-pin-actions:visible').count(), 0);
+        const box = await link.boundingBox();
+        assert.ok(box.x < width && box.y + box.height <= page.viewportSize().height, 'pins are on screen on arrival');
+        if (width >= 740) {
+            assert.ok(box.x + box.width < 105, 'the iPad rail leaves space for the library');
+            await page.setViewportSize({width:1024,height:768});
+            assert.equal(await link.isVisible(), true);
+            await page.setViewportSize({width,height:1000});
+        }
+        await link.click();
+        await page.waitForURL('**/' + pin.href);
+        assert.equal(await page.locator('dialog:modal').count(), 0);
     } else {
         await page.goto('http://sidebar.test/#artists?tab=playlists');
         await page.waitForFunction(() => Alpine.store('library').view === 'playlists');
@@ -197,7 +200,7 @@ async function checkOfflineControls(page, trigger, panel) {
     assert.equal(await enable.getAttribute('aria-checked'), 'false');
     await close.click();
     await page.waitForFunction(selector => document.activeElement?.matches(selector),
-        viewport.width < 600 ? '.mobile-account-chip' : '.sidebar-account-trigger');
+        viewport.width <= 900 ? '.mobile-account-chip' : '.sidebar-account-trigger');
     await trigger.click();
     await panel.getByText('Offline listening is off').waitFor();
     await panel.getByRole('button', {name:'Manage offline music'}).click();
@@ -301,11 +304,12 @@ async function dragShortcut(page, nav, source, destination, touch, cancel = fals
     const x = Math.round(handle.x + handle.width / 2);
     const y = Math.round(handle.y + handle.height / 2);
     const end = Math.round(target.y + target.height * .8);
+    const endX = Math.round(target.x + target.width * .8);
     if (touch) {
         const cdp = await page.context().newCDPSession(page);
         await cdp.send('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[{x,y}]});
         for (let step = 1; step <= 8; step++) {
-            await cdp.send('Input.dispatchTouchEvent', {type:'touchMove',touchPoints:[{x,y:y+(end-y)*step/8}]});
+            await cdp.send('Input.dispatchTouchEvent', {type:'touchMove',touchPoints:[{x:x+(endX-x)*step/8,y}]});
         }
         await cdp.send('Input.dispatchTouchEvent', {type:cancel ? 'touchCancel' : 'touchEnd', touchPoints:[]});
         await cdp.detach();
@@ -375,13 +379,9 @@ async function checkPinActions(browser, mobile) {
         };
         return route.fulfill({json:responses[pathname] || []});
     });
-    const root = mobile ? 'dialog .music-shortcuts' : '.sidebar-left .music-shortcuts';
+    const root = '.sidebar-left .music-shortcuts';
     const nav = page.locator(root);
-    const menuButton = page.locator('.mobile-library-btn');
-    const openDrawer = async () => {
-        await menuButton.click();
-        await page.locator('dialog:modal').waitFor();
-    };
+    const edit = page.getByRole('button', {name:'Edit shortcuts'});
     const row = item => nav.locator('[data-pin-href="' + item.href + '"]');
     const notice = item => page.locator('.pin-undo-notice:visible').filter({hasText:item.title});
     const unpin = async item => {
@@ -403,7 +403,7 @@ async function checkPinActions(browser, mobile) {
         assert.deepEqual(stored.map(item => item.href), hrefs);
     }
     await page.goto('http://sidebar.test/');
-    if (mobile) await openDrawer();
+    if (mobile) await edit.click();
     await expectOrder([a,b,c,d]);
     const initialHash = new URL(page.url()).hash;
     await dragShortcut(page,nav,a,c,mobile,true);
@@ -414,7 +414,7 @@ async function checkPinActions(browser, mobile) {
     assert.equal(new URL(page.url()).hash, initialHash, 'dragging a pin cannot navigate');
     assert.deepEqual(writes.map(({method,href,before_href})=>[method,href,before_href]),[['PUT',a.href,d.href]]);
     await page.reload();
-    if (mobile) await openDrawer();
+    if (mobile) await edit.click();
     await expectOrder([b,c,a,d]);
     const grip = row(b).locator('.shortcut-pin-grip');
     await grip.focus();
@@ -427,11 +427,11 @@ async function checkPinActions(browser, mobile) {
     await unpin(b);
     await expectOrder([a,d]);
     if (mobile) {
-        await page.keyboard.press('Escape');
-        await page.locator('dialog').waitFor({state:'detached'});
+        await edit.click();
+        assert.equal(await nav.locator('.shortcut-pin-actions:visible').count(), 0);
     }
     await undo(c);
-    if (mobile) await openDrawer();
+    if (mobile) await edit.click();
     await expectOrder([c,a,d]);
     await undo(b);
     await expectOrder([c,b,a,d]);
@@ -480,7 +480,7 @@ async function checkPinActions(browser, mobile) {
     } else {
         await row(a).getByRole('link').tap();
         await page.waitForURL('**/'+a.href);
-        await page.locator('dialog').waitFor({state:'detached'});
+        assert.equal(await edit.getAttribute('aria-pressed'),'false');
     }
     assert.deepEqual(errors, []);
     await page.close();
@@ -491,8 +491,7 @@ async function checkPinActions(browser, mobile) {
         headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
     });
     try {
-        await checkSidebar(browser, false);
-        await checkSidebar(browser, true);
+        for (const width of [1280, 820, 375]) await checkSidebar(browser, width);
         await checkCollection(browser);
         await checkPinActions(browser, false);
         await checkPinActions(browser, true);

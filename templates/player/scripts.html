@@ -73,7 +73,6 @@ const T = {
     lastfmConnectFailed: "{{ t.player_lastfm_connect_failed }}",
     lastfmDisconnectFailed: "{{ t.player_lastfm_disconnect_failed }}",
     shareUnavailable: "{{ t.share_unavailable }}",
-    searchSimilarTo: "{{ t.player_search_similar_to }}",
     similarityFailed: "{{ t.player_similarity_failed }}",
     share: "{{ t.player_share }}",
     shareTrack: "{{ t.player_share_track }}",
@@ -282,20 +281,23 @@ document.addEventListener('mousedown', event => {
 
 document.addEventListener('alpine:init', () => {
     Alpine.data('artworkViewer', () => ({
-        visible:false, closing:false, timer:null, failedCover:null,
+        visible:false, closing:false, expanded:false, timer:null, failedCover:null,
         get track(){return Alpine.store('player').currentTrack;},
+        get release(){return Alpine.store('library').trackRelease(this.track);},
+        get canCollect(){return !GUEST && this.track && !this.track.podcast && (Number(this.track.id) > 0 || !!this.track._federationTrack);},
+        get canShare(){return !this.track?.podcast && (GUEST || !!selectionReference(this.track));},
         get detailRows(){
             if (!this.visible || !this.track) return [];
             const library=Alpine.store('library'), wire=this.track._federationTrack;
             const rows=wire && !(Number(this.track.id)>0) ? library.federationTrackInfoRows(wire) : library.trackDetailRows(this.track);
             const emptyValues=new Set(['',T.unknown,T.unknownAudio,T.unknownSize,T.lastfmNotLoaded]);
-            return rows.filter(row => row.label !== T.title && (row.links?.length || row.value != null && !emptyValues.has(row.value))
+            return rows.filter(row => ![T.title, T.release, T.artists].includes(row.label) && (row.links?.length || row.value != null && !emptyValues.has(row.value))
                 && !(row.label===T.uploader && row.value==='UFO'));
         },
         open(){
             if (!this.track) return;
             clearTimeout(this.timer);
-            this.closing=false; this.failedCover=null; this.visible=true;
+            this.closing=false; this.failedCover=null; this.expanded=false; this.visible=true;
             const dialog=this.$root;
             if (!dialog.open) dialog.showModal();
             dialog.querySelector('.player-dialog-surface').scrollTop=0;
@@ -391,7 +393,6 @@ document.addEventListener('alpine:init', () => {
     }
 
     Alpine.store('mobile', {
-        libraryOpen: false,
         playerExpanded: false,
         phone: false,
         returnToPlayer: false,
@@ -420,27 +421,6 @@ document.addEventListener('alpine:init', () => {
             if (this.returnToPlayer) this.playerExpanded = this.isMobilePlayer();
             this.returnToPlayer = false;
             requestAnimationFrame(() => document.querySelector('.player-right > .queue-toggle-btn')?.focus());
-        },
-        toggleLibrary() {
-            const drawer = document.querySelector('.mobile-library-drawer');
-            if (drawer?.getAnimations().some(animation => animation.id === 'dismiss-library')) {
-                drawer.getAnimations().forEach(animation => animation.cancel());
-                return;
-            }
-            if (this.libraryOpen) { this.closeLibrary(); return; }
-            this.libraryOpen = true;
-            Alpine.store('user').menuOpen = false;
-        },
-        closeLibrary() {
-            Alpine.store('pins')?.cancelDrag();
-            const dialog = document.querySelector('dialog.mobile-library-backdrop[open]');
-            const close = () => { dialog?.close(); this.libraryOpen = false; };
-            const drawer = dialog?.querySelector('.mobile-library-drawer');
-            if (!drawer || matchMedia('(prefers-reduced-motion: reduce)').matches) { close(); return; }
-            if (drawer.getAnimations().some(animation => animation.id === 'dismiss-library')) return;
-            const animation = drawer.animate([{opacity:1}, {opacity:0, transform:'translateY(4px)'}],
-                {id:'dismiss-library', duration:140, easing:'ease-out'});
-            animation.onfinish = close;
         },
         isMobilePlayer() {
             if (!window.matchMedia) return false;
@@ -624,8 +604,7 @@ document.addEventListener('alpine:init', () => {
         },
 
         async copyTrack(track, trigger = null) {
-            const id = Number(track?.id || track);
-            if (id) return this.copyTracks([{id}], track?.title || T.sharedPlaylist, trigger);
+            return this.copyTracks([track], track?.title || T.sharedPlaylist, trigger);
         },
 
         async copyQueue(trigger = null) {
@@ -3025,7 +3004,6 @@ document.addEventListener('alpine:init', () => {
             this._searchRoute = hash;
             this.view = 'search';
             this.searchLoading = false;
-            this.similaritySearchLabel = '';
             this.similaritySearchError = '';
             this.similaritySearchStats.loading = false;
             this.searchResults = saved.results;
@@ -3052,19 +3030,21 @@ document.addEventListener('alpine:init', () => {
         toggleSearchMode() {
             this.cancelPendingSearch(); this.stopFederationSearch();
             this.searchMode=this.searchMode==='lyrics'?'normal':'lyrics';
-            this.searchResults=null;this.searchLoading=false;this.similaritySearchLabel='';this.similaritySearchError='';
+            this.searchResults=null;this.searchLoading=false;this.similaritySearchError='';
             if (this.searchQuery.trim()) this.queueSearch();
             else this.clearSearch();
         },
         searchLoading: false,
-        similaritySearchLabel: '',
+        similaritySources: [],
+        get isSimilaritySearch() {
+            return this.view === 'search' && /^#similar[/?]/.test(this._activeHash);
+        },
         similaritySearchError: '',
         similaritySearchStats: { loading: false, tracks: 0, artists: 0, peers: 0, elapsed_ms: 0 },
         federationSearch: { loading: false, error: '', artists: [], releases: [], tracks: [] },
         unifiedSearch: { artists: [], releases: [], tracks: [], podcasts: [] },
         get ordinarySearch() {
-            return this.searchMode === 'normal' && !this.similaritySearchLabel
-                && !this._activeHash?.startsWith('#similar/');
+            return this.searchMode === 'normal' && !this.isSimilaritySearch;
         },
         get displaySearchResults() {
             if (this.searchMode !== 'lyrics') return this.unifiedSearch;
@@ -3251,6 +3231,7 @@ document.addEventListener('alpine:init', () => {
                 document.getElementById('search-input')?.blur();
             }
             this._navigationVersion++;
+            if (!/^#similar[/?]/.test(hash)) this.similaritySources = [];
             if (this.view === 'playlist_detail') Alpine.store('playlists')?.stopEdit?.();
             this.cancelPendingSearch();
             if (this._cancelFederationSearch && !hash.startsWith('#search?')) this.stopFederationSearch();
@@ -4140,7 +4121,7 @@ document.addEventListener('alpine:init', () => {
             const generation=++this._searchGeneration;
             const controller=new AbortController();this._searchController=controller;
             this.view='search';this.searchLoading=true;this.searchResults=null;
-            this.similaritySearchLabel='';this.similaritySearchError='';
+            this.similaritySearchError='';
             this.similaritySearchStats = { loading: false, tracks: 0, artists: 0, peers: 0, elapsed_ms: 0 };
             if (mode==='lyrics') this.stopFederationSearch();else this.startFederationSearch(q);
             try {
@@ -4171,29 +4152,31 @@ document.addEventListener('alpine:init', () => {
         similarityTrackId(trackOrId) {
             if (GUEST || trackOrId?.podcast) return null;
             const id = Number(typeof trackOrId === 'object' ? trackOrId?.id : trackOrId);
-            return Number.isSafeInteger(id) && id > 0 ? id : null;
+            if (Number.isSafeInteger(id) && id > 0) return id;
+            return trackOrId?.federated_cache && selectionReference(trackOrId) ? trackOrId.content_id : null;
         },
 
         async searchSimilar(trackOrId, options = {}) {
             const seeds = Array.isArray(trackOrId) ? trackOrId : [trackOrId];
-            const references=seeds.map(selectionReference);
-            if (!references.length || references.some(ref=>!ref)) return;
-            const unique=new Map(references.map(ref=>[typeof ref==='number'?ref:'b3:'+ref.cache,ref]));
-            const ids=[...unique.keys()], id=ids[0], multi=ids.length>1 || typeof id!=='number';
-            this.cancelPendingSearch();
+            const unique = new Map();
+            for (const seed of seeds) {
+                const ref = selectionReference(seed);
+                if (!ref || GUEST || seed?.podcast) return;
+                const key = typeof ref === 'number' ? ref : 'b3:' + ref.cache;
+                if (!unique.has(key)) unique.set(key, {ref, track: typeof seed === 'object' ? seed : null});
+            }
+            if (!unique.size) return;
+            const ids = [...unique.keys()], id = ids[0], multi = ids.length > 1 || typeof id !== 'number';
             if (Alpine.store('mobile').playerExpanded) Alpine.store('mobile').closePlayerFullscreen();
-            const track = typeof seeds[0] === 'object' ? seeds[0] : null;
-            const artist = (track?.artists || []).map(item => item.name).filter(Boolean).join(', ');
-            const initialLabel = track
-                ? [track.title, artist].filter(Boolean).join(' — ')
-                : '';
             this._beginNavigation(multi ? '#similar?tracks=' + ids.join(',') : `#similar/${id}`, options);
-            this.searchMode='normal';
+            this.searchMode = 'normal';
             const generation = this._searchGeneration;
             this.stopFederationSearch();
             this.view = 'search';
-            this.searchQuery = initialLabel;
-            this.similaritySearchLabel = initialLabel;
+            this.searchQuery = '';
+            this.similaritySources = ids.map(key => unique.get(key).track ||
+                (typeof key === 'number' ? {id:key} : {id:'fed:' + key, content_id:key}));
+            if (!options.restoreScroll) this._scrollToTop();
             this.similaritySearchError = '';
             this.searchLoading = true;
             this.searchResults = null;
@@ -4204,19 +4187,30 @@ document.addEventListener('alpine:init', () => {
                 const controller = new AbortController();
                 this._searchController = controller;
                 const request = multi
-                    ? fetch('/api/player/similarity',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({track_ids:[...unique.values()]}),signal:controller.signal})
+                    ? fetch('/api/player/similarity',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({track_ids:[...unique.values()].map(item => item.ref)}),signal:controller.signal})
                     : fetch(`/api/player/similarity/${id}`,{signal:controller.signal});
                 const completeRequest = request.then(response => ({ response }), error => ({ error }));
                 const localResponse = multi ? await request : await fetch(`/api/player/similarity/${id}?local_only=true`,{signal:controller.signal});
                 const localData = await localResponse.json().catch(() => ({}));
                 if (generation !== this._searchGeneration) return;
                 if (!localResponse.ok) throw new Error(localData.error || T.similarityFailed);
-                this.similaritySearchLabel = localData.label || initialLabel;
-                this.searchQuery = this.similaritySearchLabel;
+                const resolved = new Map((localData.seed_tracks || localData.tracks || []).map(track => [track.id, track]));
+                for (const source of localData.cached_seeds || []) {
+                    const wire = this.federationTrackFromWire({...source, artist_names: source.artists, featured_artist_names: source.featured_artists});
+                    if (wire) resolved.set(source.content_id, {
+                        ...this.federationQueueTrack(wire), federation_pending:false, federated_cache:true,
+                        stream_url:'/api/player/federation/cache/' + source.content_id.slice(3),
+                    });
+                }
+                this.similaritySources = ids.map((key, index) => {
+                    const original = this.similaritySources[index];
+                    return original._federationTrack ? original : (resolved.get(key) || original);
+                });
+                const seedContent = new Set(this.similaritySources.map(track => track.content_id).filter(Boolean));
                 this.searchResults = {
                     artists: [],
                     releases: [],
-                    tracks: Array.isArray(localData.tracks) ? localData.tracks : [],
+                    tracks: (localData.tracks || []).filter(track => !unique.has(track.id) && !seedContent.has(track.content_id)),
                 };
                 this.updateUnifiedSearch('tracks', true);
                 this.searchLoading = false;
@@ -4236,7 +4230,7 @@ document.addEventListener('alpine:init', () => {
                     error: data.federation_error || '',
                     artists: [],
                     releases: [],
-                    tracks: Array.isArray(data.federation_tracks) ? data.federation_tracks : [],
+                    tracks: (data.federation_tracks || []).filter(track => !seedContent.has(track.key?.content_id)),
                 };
                 this.updateUnifiedSearch('tracks', true);
                 this.similaritySearchStats = {
@@ -4246,8 +4240,7 @@ document.addEventListener('alpine:init', () => {
                     elapsed_ms: Number(data.elapsed_ms || 0),
                 };
                 if (options.playRadio && this.unifiedSearch.tracks.length) {
-                    const radio=this.unifiedSearch.tracks.filter(t=>!unique.has(t.id) && !unique.has(t.content_id));
-                    if (radio.length) Alpine.store('queue').playRelease(radio,0);
+                    Alpine.store('queue').playRelease(this.unifiedSearch.tracks, 0);
                 }
             } catch (error) {
                 if (generation !== this._searchGeneration) return;
@@ -4267,7 +4260,7 @@ document.addEventListener('alpine:init', () => {
                 };
             }
             this.searchLoading = false;
-            this._afterNavigation(options);
+            if (options.restoreScroll || options.focusSharedTrackId) this._afterNavigation(options);
         },
 
         similarityResultCounts() {
@@ -4281,9 +4274,8 @@ document.addEventListener('alpine:init', () => {
             return { tracks: this.unifiedSearch.tracks.length, artists: artists.size };
         },
 
-        playSimilarityResult(track) {
+        playSimilarityResult(track, tracks = this.displaySearchResults.tracks) {
             const queue = Alpine.store('queue');
-            const tracks = this.displaySearchResults.tracks;
             const key = queue._trackIdentity(track);
             const index = tracks.findIndex(item => queue._trackIdentity(item) === key);
             if (index >= 0) queue.playRelease(tracks, index);
@@ -4311,7 +4303,6 @@ document.addEventListener('alpine:init', () => {
             this.searchQuery = '';
             this.searchResults = null;
             this.searchLoading = false;
-            this.similaritySearchLabel = '';
             this.similaritySearchError = '';
             this.similaritySearchStats = { loading: false, tracks: 0, artists: 0, peers: 0, elapsed_ms: 0 };
             this._afterNavigation(options);
@@ -5088,7 +5079,19 @@ document.addEventListener('alpine:init', () => {
         },
 
         searchTrackLiked(track) {
-            return track.federation_only ? this.federationIsLiked(track._federationTrack) : Alpine.store('likes').has(track.id);
+            if (!track) return false;
+            return track._federationTrack && !(Number(track.id) > 0)
+                ? this.federationIsLiked(track._federationTrack) : Alpine.store('likes').has(track.id);
+        },
+
+        toggleTrackLike(track) {
+            if (Number(track?.id) > 0) return Alpine.store('likes').toggle(track.id);
+            if (track?._federationTrack) return this.toggleFederationLike(track._federationTrack);
+        },
+
+        addTrackToPlaylist(track) {
+            if (Number(track?.id) > 0) return Alpine.store('playlists').showPicker([track.id]);
+            if (track?._federationTrack) return Alpine.store('playlists').showFederationPicker(track._federationTrack);
         },
 
         searchTrackNumber(track) {

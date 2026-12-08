@@ -4597,6 +4597,8 @@ pub(crate) async fn load_track_items_by_ids(
 #[derive(Debug, Serialize)]
 struct SimilaritySearchResponse {
     label: String,
+    seed_tracks: Vec<TrackItem>,
+    cached_seeds: Vec<crate::federation::CachedAudioSource>,
     tracks: Vec<ScoredSimilarityTrack>,
     federation_tracks: Vec<crate::federation::client::TrackDto>,
     federation_error: Option<String>,
@@ -4635,16 +4637,19 @@ async fn similarity_search_handler(
     let mut cached = Vec::new();
     let mut excluded_content = HashSet::new();
     let mut cached_titles = Vec::new();
+    let mut cached_seeds = Vec::new();
     for entry in entries {
         match entry {
             TrackReference::Local(id) if id>0 => {if seen.insert(id) {ids.push(id);}},
             TrackReference::Local(_) => return Ok(json_error(StatusCode::BAD_REQUEST,"invalid track id")),
             TrackReference::Cached(track) => {
-                let Some((path,_))=crate::federation::handle().prepared_cache_file(&track.cache) else {
+                let Some((path, source)) = crate::federation::handle().prepared_audio_source(&track.cache) else {
                     return Ok(json_error(StatusCode::NOT_FOUND,"seed audio unavailable"));
                 };
                 if excluded_content.insert(format!("b3:{}",track.cache)) {
-                    cached.push(path);cached_titles.push(track.title);
+                    cached.push(path);
+                    cached_titles.push(track.title);
+                    cached_seeds.push(source);
                 }
             }
         }
@@ -4752,6 +4757,8 @@ async fn similarity_search_handler(
     };
     Json(SimilaritySearchResponse {
         label,
+        seed_tracks: seeds,
+        cached_seeds,
         tracks,
         federation_tracks,
         federation_error,

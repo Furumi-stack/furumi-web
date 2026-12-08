@@ -11,7 +11,7 @@ async function checkCompactBar(page) {
  const content = await page.locator('#center-scroll').boundingBox();
  const narrow = viewport.width < 740;
  const tablet = !narrow && viewport.width <= 900;
- const bottom = narrow ? (await page.locator('.player-touch-nav').boundingBox()).y : viewport.height;
+ const bottom = narrow ? (await page.locator('.sidebar-left').boundingBox()).y : viewport.height;
  assert.ok(rect.height <= (narrow || tablet ? 104 : 72), `compact bar height at ${viewport.width}px: ${rect.height}`);
  near(rect.y + rect.height, bottom, 'player stays above navigation');
  near(content.y + content.height, rect.y, 'library meets the player without overlap or a gap');

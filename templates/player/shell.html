@@ -28,7 +28,10 @@
     {% endif %}
     <div class="main-content" :inert="$store.mobile.playerExpanded">
         {% if !guest %}
-        <aside class="sidebar-left">
+        <aside class="sidebar-left" x-data="{ editingPins: false }" :class="{ 'editing-pins': editingPins }"
+               :inert="$store.mobile.phone && $store.queue.visible"
+               x-effect="if ((!$store.pins.items.length && !$store.pins.undoNotices.length) || $store.offline.active) editingPins = false"
+               @keydown.escape="if (editingPins) { editingPins = false; $refs.editPins.focus() }">
             <header class="sidebar-brand">
                 <h2><button class="sidebar-wordmark" type="button" @click="nudgeWordmark($el)" @keydown.space.stop><span>#</span>furumi</button></h2>
                 <a class="sidebar-build-version" href="https://gt.hexor.cy/Furumi/furumi-web"
@@ -49,41 +52,9 @@
                 </div>
             </div>
         </aside>
-        <template x-if="!$store.mobile.libraryOpen">
-            {% include "player/pin_undo.html" %}
-        </template>
-        <template x-if="$store.mobile.libraryOpen">
-            <dialog class="player-dialog mobile-library-backdrop" aria-labelledby="mobile-library-title" @dismiss-player-dialog.stop="$store.mobile.closeLibrary()"
-                    x-init="$nextTick(() => $el.isConnected && $el.showModal())"
-                    @resize.window="if (!$store.mobile.isMobilePlayer()) $store.mobile.closeLibrary()"
-                    @cancel.prevent="$store.mobile.closeLibrary()" @click.self="$store.mobile.closeLibrary()">
-                <div class="player-dialog-surface mobile-library-drawer">
-                    {% let dialog_head_class = "mobile-drawer-head" %}
-                    {% let dialog_title_id = "mobile-library-title" %}
-                    {% let dialog_title = t.player_library %}
-                    {% let dialog_icon = "M4 4v16M9 4v16m5-15 5 14" %}
-                    {% let show_version = false %}
-                    {% include "player/dialog_header.html" %}
-                    <div class="mobile-drawer-body"
-                         @click="if ($event.target.closest('a[href]') && !($event.ctrlKey || $event.metaKey || $event.shiftKey || $event.altKey)) $store.mobile.closeLibrary()">
-                        {% include "player/sidebar_nav.html" %}
-                    </div>
-                    {% include "player/pin_undo.html" %}
-                </div>
-            </dialog>
-        </template>
+        {% include "player/pin_undo.html" %}
         {% endif %}
 
-        {% if !guest %}
-        <nav class="player-touch-nav" aria-label="{{ t.player_library }}" @keydown.space.stop :inert="$store.mobile.phone && $store.queue.visible">
-            <a href="#artists" :aria-current="['artists','playlists','my_uploads'].includes($store.library.view) ? 'page' : null">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>{{ t.player_global_library }}
-            </a>
-            <button class="mobile-library-btn" type="button" aria-haspopup="dialog" :aria-expanded="$store.mobile.libraryOpen" @click="$store.mobile.toggleLibrary()">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16M9 4v16m5-15 5 14"/></svg>{{ t.player_library }}
-            </button>
-        </nav>
-        {% endif %}
         <!-- Center Content -->
         <div class="center-content" id="center-scroll" x-locate-playing :inert="$store.mobile.phone && $store.queue.visible">
             <!-- Search / account bar -->
@@ -155,7 +126,7 @@
                     <button class="mobile-account-chip" type="button" x-ref="mobileAccountTrigger"
                             aria-label="{{ t.player_account_menu }}" aria-controls="mobile-account-actions"
                             :aria-expanded="$store.user.menuOpen"
-                            @click="$store.mobile.closeLibrary(); $store.user.menuOpen = !$store.user.menuOpen">
+                            @click="$store.user.menuOpen = !$store.user.menuOpen">
                         <span class="user-avatar" x-text="$store.user.initials()"></span>
                     </button>
                     <div class="mobile-account-popover account-popover" id="mobile-account-actions" inert :inert="$store.user.menuOpen ? null : true" x-cloak>
@@ -200,24 +171,7 @@
             <template x-if="$store.library.view === 'search'">
                 <div>
                     <div class="search-page-heading" x-show="$store.library._searchRoute"><button type="button" aria-label="{{ t.player_back }}" title="{{ t.player_back }}" @click="$store.library.backFromSearch()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg></button><h1 class="section-title">{{ t.player_search_tab }}</h1></div>
-                    <div class="search-similarity-heading"
-                         x-show="$store.library.similaritySearchLabel"
-                         x-cloak>
-                        <h2 class="search-similarity-title">
-                            <span>{{ t.player_search_similar_to }}</span>
-                            <strong x-text="$store.library.similaritySearchLabel"></strong>
-                        </h2>
-                        <div class="search-similarity-progress"
-                             :class="{ loading: $store.library.similaritySearchStats.loading }">
-                            <template x-if="$store.library.similaritySearchStats.loading">
-                                <span class="search-progress-live"><i></i> Searching peers…</span>
-                            </template>
-                            <span x-text="`${$store.library.similaritySearchStats.tracks} tracks · ${$store.library.similaritySearchStats.artists} artists`"></span>
-                            <template x-if="!$store.library.similaritySearchStats.loading">
-                                <span x-text="`${$store.library.similaritySearchStats.peers} peers · ${$store.library.formatSearchDuration($store.library.similaritySearchStats.elapsed_ms)}`"></span>
-                            </template>
-                        </div>
-                    </div>
+                    {% include "player/similarity_sources.html" %}
                     <p class="lyrics-search-note" x-show="$store.library.searchMode==='lyrics'" x-text="$store.lyricsSearch.text('local')"></p>
                     <p class="lyrics-search-note" role="status" x-show="$store.library.searchMode==='lyrics' && ($store.library.searchResults?.semantic_error || ($store.library.searchResults?.lyrics_status?.ready_chunks ?? 1)===0)" x-text="$store.lyricsSearch.text('lexical')"></p>
                     <template x-if="!$store.library.hasDisplaySearchResults && ($store.library.searchLoading || ($store.library.ordinarySearch && $store.library.federationSearch.loading))">
@@ -304,20 +258,22 @@
                             <template x-if="$store.library.displaySearchResults.tracks.length">
                                 <div x-pick-list class="search-section" x-data="{ versionGroups: $store.searchGroups }">
                                     <h2 class="search-section-title">{{ t.player_tracks }}</h2>
-                                    {% include "player/selection_toolbar.html" %}
-                                    <div class="track-list-header">
-                                        <span>#</span>
-                                        <span>{{ t.player_title }}</span>
-                                        <span></span>
-                                        <span></span>
-                                        <span style="text-align:right">{{ t.player_duration }}</span>
+                                    <div class="track-table-head">
+                                        {% include "player/selection_toolbar.html" %}
+                                        <div class="track-list-header">
+                                            <span aria-hidden="true" class="track-index-label">#</span>
+                                            <span class="track-column-title">{{ t.player_title }}</span>
+                                            <span></span>
+                                            <span></span>
+                                            <span style="text-align:right">{{ t.player_duration }}</span>
+                                        </div>
                                     </div>
-                                    <template x-for="track in $store.searchGroups.rows($store.library.displaySearchResults.tracks, 'search', !$store.library.similaritySearchLabel)" :key="track.searchKey || track.id">
+                                    <template x-for="track in $store.searchGroups.rows($store.library.displaySearchResults.tracks, 'search', !$store.library.isSimilaritySearch)" :key="track.searchKey || track.id">
                                         <div class="search-result-entry search-standard-entry" :data-search-source="track.federation_only ? 'federation' : 'local'" :id="track._searchRowId" :class="{ 'search-result-variant':track._searchGroupChild, 'search-result-hidden':track._searchGroupHidden }" :aria-hidden="track._searchGroupHidden" :inert="track._searchGroupHidden ? true : null"><div class="search-result-clip">
 <div class="track-row" x-pick-row="track"
                                              :class="{ 'search-track-variant':track._searchGroupChild, 'search-result-enter':$store.library.searchMode === 'normal', 'search-federation-only':track.federation_only, playing: $store.player.currentTrack && $store.player.currentTrack.id === track.id }"
                                              :aria-description="track.federation_only ? '{{ t.player_federated_result }}' : null"
-                                             tabindex="0" @click="if ($event.detail < 2) { $store.library.similaritySearchLabel ? $store.library.playSimilarityResult(track) : $store.library.playSearchTrack(track._searchSourceIndex) }" @dblclick.stop @keydown.enter.self.prevent="$store.library.similaritySearchLabel ? $store.library.playSimilarityResult(track) : $store.library.playSearchTrack(track._searchSourceIndex)">
+                                             tabindex="0" @click="if ($event.detail < 2) { $store.library.isSimilaritySearch ? $store.library.playSimilarityResult(track) : $store.library.playSearchTrack(track._searchSourceIndex) }" @dblclick.stop @keydown.enter.self.prevent="$store.library.isSimilaritySearch ? $store.library.playSimilarityResult(track) : $store.library.playSearchTrack(track._searchSourceIndex)">
                                             <span class="track-num" x-text="$store.library.searchTrackNumber(track)"
                                                   :title="track.federation_only ? $store.library.federationDownloadTooltip(track.content_id) || $store.library.federationFailure(track.content_id)?.message : null"></span>
                                             <div class="track-info">
@@ -334,7 +290,7 @@
                                             <span class="track-album">{% include "player/search_track_release.html" %}</span>
                                             <div class="track-actions">
                                                 {% include "player/track_row_badges.html" %}
-                                                <button data-online-only data-member-only class="like-btn" :class="{ liked: $store.library.searchTrackLiked(track) }" @click.stop="track.federation_only ? $store.library.toggleFederationLike(track._federationTrack) : $store.likes.toggle(track.id)" title="{{ t.player_like }}">
+                                                <button data-online-only data-member-only class="like-btn" :class="{ liked: $store.library.searchTrackLiked(track) }" @click.stop="$store.library.toggleTrackLike(track)" title="{{ t.player_like }}">
                                                     <svg viewBox="0 0 24 24" :fill="$store.library.searchTrackLiked(track) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 000-7.78z"/></svg>
                                                 </button>
                                                 <button class="track-action-btn queue-insert-btn queue-next-btn" @click.stop="$store.queue.addNextInQueue([track])" title="{{ t.player_play_next }}">
@@ -362,9 +318,9 @@
                                 <p class="federation-search-status error" role="status" x-text="$store.library.federationSearch.error"></p>
                             </template>
                             <div class="similarity-search-inline-progress"
-                                 x-show="$store.library.similaritySearchLabel && $store.library.similaritySearchStats.loading" x-cloak>
+                                 x-show="$store.library.isSimilaritySearch && $store.library.similaritySearchStats.loading" x-cloak>
                                 <span class="similarity-search-inline-spinner" aria-hidden="true"></span>
-                                <span>Searching federation for more similar tracks…</span>
+                                <span>{{ t.player_similarity_searching }}</span>
                             </div>
                         </div>
                     </template>
@@ -575,8 +531,10 @@
                     </template>
                     <template x-if="$store.library.artistFederation.tracks.length > 0">
                         <section x-pick-list class="artist-release-group federation-artist-section">
-                            <h2 class="artist-release-group-title">Federation tracks</h2>
-                            {% include "player/selection_toolbar.html" %}
+                            <div class="section-selection-head">
+                                <h2 class="artist-release-group-title">Federation tracks</h2>
+                                {% include "player/selection_toolbar.html" %}
+                            </div>
                             <template x-for="(track, idx) in $store.library.artistFederation.tracks"
                                       :key="track.key.content_id">
                                 <div x-pick-row="track" class="track-row federation-track-row"
@@ -647,13 +605,15 @@
                     <template x-if="$store.library.currentArtist.featured_tracks && $store.library.currentArtist.featured_tracks.length > 0">
                         <section x-pick-list class="artist-release-group">
                             <h2 class="artist-release-group-title">{{ t.player_appears_on }}</h2>
-                            {% include "player/selection_toolbar.html" %}
-                            <div class="track-list-header">
-                                <span>#</span>
-                                <span>{{ t.player_title }}</span>
-                                <span></span>
-                                <span></span>
-                                <span style="text-align:right">{{ t.player_duration }}</span>
+                            <div class="track-table-head">
+                                {% include "player/selection_toolbar.html" %}
+                                <div class="track-list-header">
+                                    <span aria-hidden="true" class="track-index-label">#</span>
+                                    <span class="track-column-title">{{ t.player_title }}</span>
+                                    <span></span>
+                                    <span></span>
+                                    <span style="text-align:right">{{ t.player_duration }}</span>
+                                </div>
                             </div>
                             <template x-for="(track, idx) in $store.library.currentArtist.featured_tracks" :key="track.id">
                                 <div x-pick-row="track" class="track-row artist-appearance-row"
@@ -708,7 +668,7 @@
                 <div class="empty-state" role="status">{{ t.player_release_unavailable }}</div>
             </template>
             <template x-if="$store.library.view === 'release_detail' && $store.library.currentRelease">
-                <div x-pick-list>
+                <div x-pick-list class="release-detail-page">
                     <div class="breadcrumb">
                         <a @click="$store.library.artistFilter === 'uploads' ? $store.library.goMyUploads() : $store.library.goArtists()"
                            x-text="$store.library.artistFilter === 'uploads' ? '{{ t.player_my_uploads }}' : '{{ t.player_global_library }}'"></a>
@@ -739,15 +699,7 @@
                                       x-show="$store.library.releaseFederationLoading"
                                       x-cloak>FEDERATION LIVE</span>
                             </div>
-                            <div class="release-title-row">
-                                <div class="release-title" x-text="$store.library.currentRelease.title"></div>
-                                <button data-online-only class="like-btn like-btn-lg release-title-like"
-                                        :class="{ liked: $store.library.isMixedReleaseLiked($store.library.currentRelease) }"
-                                        @click.stop="$store.library.toggleMixedReleaseLike($store.library.currentRelease)"
-                                        title="{{ t.player_like }}">
-                                    <svg viewBox="0 0 24 24" :fill="$store.library.isMixedReleaseLiked($store.library.currentRelease) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 000-7.78z"/></svg>
-                                </button>
-                            </div>
+                            <h1 class="release-title" x-text="$store.library.currentRelease.title"></h1>
                             <div class="release-artists">
                                 <template x-for="(artist, artistIdx) in $store.library.currentRelease.artists" :key="artist.id || artist.name">
                                     <span>
@@ -759,50 +711,50 @@
                                 </template>
                             </div>
                             <div class="release-year" x-text="$store.library.currentRelease.year || ''"></div>
-                            <div class="release-actions">
-                                <div class="release-action-row release-meta-actions">
-                                    <div x-data="{ get target() { return $store.pins.target('release', $store.library.currentRelease) } }">{% include "player/pin_button.html" %}</div>
-                                    <button class="release-action-btn secondary"
-                                            @click.stop="$store.library.openReleaseInfo($store.library.currentRelease)"
-                                            :title="$store.library.releaseInfo($store.library.currentRelease)"
-                                            aria-label="{{ t.player_release_info }}">
-                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-                                        {{ t.player_info }}
-                                    </button>
-                                    <button data-online-only data-member-only class="release-action-btn secondary release-share-btn"
-                                            x-show="!$store.library.currentRelease.federated"
-                                            @click.stop="$store.sharing.copyRelease($store.library.currentRelease, $event.currentTarget)"
-                                            title="{{ t.player_share }}"
-                                            aria-label="{{ t.player_share }}">
-                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.6l6.8-3.9M8.6 13.4l6.8 3.9"/></svg>
-                                        {{ t.player_share }}
-                                    </button>
-                                </div>
-                                <div class="release-action-row release-playback-actions">
-                                    <button class="release-action-btn primary" @click="$store.queue.playRelease($store.library.currentRelease.tracks, 0)">
-                                        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-                                        {{ t.player_play }}
-                                    </button>
-                                    <button class="release-action-btn secondary" @click="$store.queue.addToEnd($store.library.currentRelease.tracks)" title="{{ t.player_add_to_end_queue }}">
-                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                                        {{ t.player_queue }}
-                                    </button>
-                                    <button class="release-action-btn secondary" @click="$store.queue.addNextInQueue($store.library.currentRelease.tracks)" title="{{ t.player_play_next }}">
-                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 6h14M5 12h8M5 18h14"/><path d="M17 10l4 3-4 3" fill="currentColor" stroke="none"/></svg>
-                                        {{ t.player_next }}
-                                    </button>
-                                </div>
+                        </div>
+                        <div class="media-actions release-commands">
+                            <div class="media-action-group">
+                                <button type="button" class="media-action primary" @click="$store.queue.playRelease($store.library.currentRelease.tracks, 0)">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></svg>{{ t.player_play }}
+                                </button>
+                                <button type="button" class="media-action" @click="$store.queue.addToEnd($store.library.currentRelease.tracks)"
+                                        title="{{ t.player_add_to_end_queue }}" aria-label="{{ t.player_add_to_end_queue }}">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h14M3 11h10M3 17h7m8-5v8m-4-4h8"/></svg>
+                                </button>
+                                <button type="button" class="media-action" @click="$store.queue.addNextInQueue($store.library.currentRelease.tracks)"
+                                        title="{{ t.player_play_next }}" aria-label="{{ t.player_play_next }}">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h15M3 11h9M3 17h10m3-8 5 4-5 4z"/></svg>
+                                </button>
+                            </div>
+                            <div class="media-action-group">
+                                {% if !guest %}
+                                <button type="button" data-online-only class="media-action" :aria-pressed="$store.library.isMixedReleaseLiked($store.library.currentRelease)"
+                                        @click="$store.library.toggleMixedReleaseLike($store.library.currentRelease)" title="{{ t.player_like }}" aria-label="{{ t.player_like }}">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.7 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.7 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8z" class="heart-shape"/></svg>
+                                </button>
+                                <div class="release-pin-control" data-online-only x-data="{ get target() { return $store.pins.target('release', $store.library.currentRelease) } }">{% include "player/pin_button.html" %}</div>
+                                <button type="button" data-online-only class="media-action release-share-btn" x-show="!$store.library.currentRelease.federated"
+                                        @click="$store.sharing.copyRelease($store.library.currentRelease, $el)" title="{{ t.player_share }}" aria-label="{{ t.player_share }}">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m9 10.5 6-4m-6 7 6 4"/></svg>
+                                </button>
+                                {% endif %}
+                                <button type="button" class="media-action" @click="$store.library.openReleaseInfo($store.library.currentRelease)"
+                                        title="{{ t.player_release_info }}" aria-label="{{ t.player_release_info }}">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.2"/></svg>
+                                </button>
                             </div>
                         </div>
                     </div>
                     <!-- Track list -->
-                    {% include "player/selection_toolbar.html" %}
-                    <div class="track-list-header">
-                        <span>#</span>
-                        <span>{{ t.player_title }}</span>
-                        <span></span>
-                        <span></span>
-                        <span style="text-align:right">{{ t.player_duration }}</span>
+                    <div class="track-table-head">
+                        {% include "player/selection_toolbar.html" %}
+                        <div class="track-list-header">
+                            <span aria-hidden="true" class="track-index-label">#</span>
+                            <span class="track-column-title">{{ t.player_title }}</span>
+                            <span></span>
+                            <span></span>
+                            <span style="text-align:right">{{ t.player_duration }}</span>
+                        </div>
                     </div>
                     <template x-for="(track, idx) in $store.library.currentRelease.tracks" :key="track.id">
                         <div class="track-row" x-pick-row="track"
@@ -901,17 +853,19 @@
                             </button>
                         </div>
                     </div>
-                    {% include "player/selection_toolbar.html" %}
-                    <div class="track-list-header playlist-track-list-header"
-                         :class="{ editing: $store.playlists.isEditingCurrent() }">
-                        <span class="playlist-edit-cell"
-                              x-show="$store.playlists.isEditingCurrent()"
-                              x-cloak></span>
-                        <span>#</span>
-                        <span>{{ t.player_title }}</span>
-                        <span></span>
-                        <span></span>
-                        <span style="text-align:right">{{ t.player_duration }}</span>
+                    <div class="track-table-head">
+                        {% include "player/selection_toolbar.html" %}
+                        <div class="track-list-header playlist-track-list-header"
+                             :class="{ editing: $store.playlists.isEditingCurrent() }">
+                            <span class="playlist-edit-cell"
+                                  x-show="$store.playlists.isEditingCurrent()"
+                                  x-cloak></span>
+                            <span aria-hidden="true" class="track-index-label">#</span>
+                            <span class="track-column-title">{{ t.player_title }}</span>
+                            <span></span>
+                            <span></span>
+                            <span style="text-align:right">{{ t.player_duration }}</span>
+                        </div>
                     </div>
                     <div id="playlist-filter-rows" x-ref="trackList">
                         <template x-for="{track, idx, key, leaving, entering} in visibleRows" :key="key">
@@ -994,7 +948,7 @@
                                 <img class="artwork-image" x-artwork="item.track.cover_url" alt="" aria-hidden="true" loading="lazy">
                             </template>
                             <button class="queue-art-button" type="button" x-show="item.state==='current' && $store.player.currentTrack"
-                                    aria-label="{{ t.player_album_cover }}" aria-haspopup="dialog" aria-controls="player-cover-preview"
+                                    aria-label="{{ t.player_track_info }}" aria-haspopup="dialog" aria-controls="player-cover-preview"
                                     @click.stop="$dispatch('open-player-artwork')"></button>
                             <span class="queue-federation-status federation-track-status"
                                   x-show="item.track.federation_pending"
@@ -1093,7 +1047,7 @@
             <div class="player-now-playing">
             <template x-if="$store.player.currentTrack">
                 <div class="player-current-track">
-                    <button type="button" class="player-cover" aria-label="{{ t.player_album_cover }}"
+                    <button type="button" class="player-cover" aria-label="{{ t.player_track_info }}" title="{{ t.player_track_info }}"
                             aria-haspopup="dialog" aria-controls="player-cover-preview"
                             @keydown.space.stop @click.stop="$dispatch('open-player-artwork')">
                         <template x-if="$store.player.currentTrack.cover_url">
@@ -1127,11 +1081,13 @@
                     </div>
                     <div class="player-current-actions" data-member-only data-online-only>
                         <button data-online-only class="like-btn player-current-like"
-                                :class="{ liked: $store.likes.has($store.player.currentTrack.id) }"
-                                @click.stop="$store.likes.toggle($store.player.currentTrack.id)"
+                                x-show="!$store.player.currentTrack.podcast && (Number($store.player.currentTrack.id) > 0 || $store.player.currentTrack._federationTrack)"
+                                :aria-pressed="$store.library.searchTrackLiked($store.player.currentTrack)"
+                                :class="{ liked: $store.library.searchTrackLiked($store.player.currentTrack) }"
+                                @click.stop="$store.library.toggleTrackLike($store.player.currentTrack)"
                                 title="{{ t.player_like }}"
                                 aria-label="{{ t.player_like }}">
-                            <svg viewBox="0 0 24 24" :fill="$store.likes.has($store.player.currentTrack.id) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 000-7.78z"/></svg>
+                            <svg viewBox="0 0 24 24" :fill="$store.library.searchTrackLiked($store.player.currentTrack) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 000-7.78z"/></svg>
                         </button>
                         <button class="track-action-btn player-current-share"
                                 @click.stop="$store.sharing.copyTrack($store.player.currentTrack, $event.currentTarget)"

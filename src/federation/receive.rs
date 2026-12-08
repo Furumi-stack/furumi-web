@@ -76,7 +76,23 @@ pub struct DownloadProgress {
     pub total: u64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct CachedAudioSource {
+    content_id: String,
+    #[serde(flatten)]
+    peer: super::client::FederationSourceDto,
+    #[serde(flatten)]
+    metadata: TrackMetadata,
+}
+
+pub(super) struct CachedAudio {
+    path: PathBuf,
+    mime: String,
+    source: CachedAudioSource,
+}
+
 struct Downloaded {
+    peer: super::client::FederationSourceDto,
     path: PathBuf,
     mime: String,
     metadata: TrackMetadata,
@@ -304,7 +320,7 @@ impl Federation {
             .save_on_listen
             .load(std::sync::atomic::Ordering::Relaxed);
         if !save
-            && let Some((_path, _mime)) = super::lock(&self.prepared_cache).get(&token).cloned()
+            && super::lock(&self.prepared_cache).contains_key(&token)
         {
             return Ok(PreparedTrack {
                 local_track_id: None,
@@ -381,8 +397,16 @@ impl Federation {
                 }
             };
         if !save {
-            super::lock(&self.prepared_cache)
-                .insert(token.clone(), (downloaded.path, downloaded.mime));
+            let cached = CachedAudio {
+                path: downloaded.path,
+                mime: downloaded.mime,
+                source: CachedAudioSource {
+                    content_id,
+                    peer: downloaded.peer,
+                    metadata: downloaded.metadata,
+                },
+            };
+            super::lock(&self.prepared_cache).insert(token.clone(), cached);
             return Ok(PreparedTrack {
                 local_track_id: None,
                 stream_url: format!("/api/player/federation/cache/{token}"),
@@ -420,7 +444,15 @@ impl Federation {
         if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
-        super::lock(&self.prepared_cache).get(token).cloned()
+        super::lock(&self.prepared_cache)
+            .get(token)
+            .map(|file| (file.path.clone(), file.mime.clone()))
+    }
+
+    pub(crate) fn prepared_audio_source(&self, token: &str) -> Option<(PathBuf, CachedAudioSource)> {
+        super::lock(&self.prepared_cache)
+            .get(token)
+            .map(|file| (file.path.clone(), file.source.clone()))
     }
 }
 
@@ -555,6 +587,7 @@ async fn download(
     }
     tokio::fs::rename(&part_path, &final_path).await?;
     Ok(Downloaded {
+        peer: super::client::FederationSourceDto { owner: owner.to_string(), item_id: item_id.to_owned() },
         path: final_path,
         mime: header.mime_type,
         metadata,

@@ -156,7 +156,7 @@ data.remote[0].availability.local={track_id:111, stream_url:'/api/player/stream/
     if(u.pathname==='/api/player/artists')return route.fulfill({json:{items:[],total:0,has_more:false}});
     if(u.pathname==='/api/player/releases/442')return route.fulfill({json:{id:442,title:'Remote release 11',artists:[],tracks:[],uploaders:[]}});
     if(u.pathname==='/api/player/similarity/42'){
-     if(u.searchParams.get('local_only'))return route.fulfill({json:{label:'Seed',tracks:[
+     if(u.searchParams.get('local_only'))return route.fulfill({json:{seed_tracks:[{...local(42),title:'Seed'}],tracks:[{...local(42),title:'Seed',similarity_score:1},
       {...local(1),similarity_score:0.9},{...local(2,'Another song'),similarity_score:0.7},
      ]}});
      await peersReady;
@@ -167,7 +167,7 @@ data.remote[0].availability.local={track_id:111, stream_url:'/api/player/stream/
    await page.goto(origin);await page.waitForFunction(()=>window.Alpine?.store('searchGroups')&&Alpine.store('library'));
    await page.evaluate(data=>{
     window.groupPlays=[];
-    const library=Alpine.store('library');library.view='search';library.searchQuery='Still';library.searchLoading=false;library.similaritySearchLabel='';
+    const library=Alpine.store('library');library.view='search';library.searchQuery='Still';library.searchLoading=false;
     library.searchResults={artists:[],releases:[],tracks:data.local,podcasts:[]};library.federationSearch={loading:false,error:'',artists:[],releases:[],tracks:data.remote};
     library.updateUnifiedSearch('tracks');
     Alpine.store('queue').playRelease=(tracks,index)=>window.groupPlays.push({source:'local',ids:tracks.map(t=>t.id),id:tracks[index].id});
@@ -273,7 +273,7 @@ data.remote[0].availability.local={track_id:111, stream_url:'/api/player/stream/
    assert.equal(await info.getByRole('link',{name:'ft. Guest & Co'}).getAttribute('href'),'#artistfed?name=Guest%20%26%20Co');
    assert.equal(await info.getByText('1',{exact:true}).count(),1,'the local track info retains its federation peer count');
    if(width===1440){
-    const [tab]=await Promise.all([page.context().waitForEvent('page'),info.getByRole('link',{name:'Remote release 11'}).click({modifiers:['Control']})]);
+    const [tab]=await Promise.all([page.context().waitForEvent('page'),info.getByRole('link',{name:'Remote release 11'}).click({modifiers:['ControlOrMeta']})]);
     await tab.waitForURL('**/#release/442');
     await tab.close();
     assert.equal(await info.count(),1,'modified click keeps the original result and modal open');
@@ -287,6 +287,11 @@ data.remote[0].availability.local={track_id:111, stream_url:'/api/player/stream/
     Alpine.store('library').searchSimilar(42);
    });
    await page.waitForFunction(()=>Alpine.store('library').similaritySearchStats.loading && document.querySelectorAll('.search-standard-entry').length===2);
+   const source = page.locator('.similarity-source');
+   await source.getByRole('button',{name:'Play · Seed'}).waitFor();
+   await source.locator('.track-more-btn').click();
+   await menu.locator('[data-action="next"]').click();
+   assert.equal(await page.evaluate(()=>Alpine.store('queue').tracks.some(t=>t.id===42)),true);
    assert.equal(await page.locator('.similarity-search-inline-progress').isVisible(),true);
    finishSimilarity();
    await page.waitForFunction(()=>!Alpine.store('library').similaritySearchStats.loading);

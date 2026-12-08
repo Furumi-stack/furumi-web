@@ -3,17 +3,69 @@
         @dismiss-player-dialog.stop="close()" @click.self="close()" @keydown.space.stop
         :class="{'is-closing':closing}" x-effect="if (visible && !track) close(true)">
     <div class="player-dialog-surface artwork-surface">
-        <div class="artwork-close">{% include "player/dialog_close.html" %}</div>
+        <header class="player-dialog-head artwork-bar">
+            <span>{{ t.player_now_playing }}</span>
+            {% include "player/dialog_close.html" %}
+        </header>
         <template x-if="visible && track">
             <article>
-                <template x-if="track.cover_url && failedCover!==track.cover_url">
-                    <figure class="artwork-stage">
-                        <img x-artwork="coverVariantUrl(track.cover_url,'large')" alt=""
-                             @error="failedImage($el)">
-                    </figure>
-                </template>
-                <header class="artwork-title"><h2 id="artwork-track-title" x-text="track.title"></h2></header>
-                <div class="artwork-details">{% include "player/detail_table.html" %}</div>
+                <header class="artwork-hero" :class="{'cover-expanded':expanded}">
+                    <template x-if="track.cover_url && failedCover !== track.cover_url">
+                        <button class="artwork-stage" type="button" aria-label="{{ t.player_album_cover }}"
+                                :aria-expanded="expanded" @click="expanded = !expanded">
+                            <img x-artwork="coverVariantUrl(track.cover_url,'large')" alt="" @error="failedImage($el)">
+                        </button>
+                    </template>
+                    <div class="artwork-identity">
+                        <h2 id="artwork-track-title" x-text="track.title"></h2>
+                        <div class="artwork-artists" @click.capture="if ($event.target.closest('a[href]') && !$event.ctrlKey && !$event.metaKey && !$event.shiftKey && !$event.altKey) followDetail({href:'#'})">
+                            {% include "player/track_artist_links.html" %}
+                        </div>
+                        <div class="artwork-release" x-show="release?.title">
+                            <a class="artist-link" :href="$store.library.releaseHref(release)"
+                               @click="if ($store.library.followsHere($event)) followDetail({href:$el.hash})" x-text="release?.title"></a>
+                        </div>
+                    </div>
+                </header>
+                <div class="media-actions artwork-actions">
+                    <div class="media-action-group">
+                        <button type="button" class="media-action primary" @click="$store.player.toggle()">
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <path x-show="!$store.player.isPlaying" d="M8 5v14l11-7z" fill="currentColor" stroke="none"/>
+                                <path x-show="$store.player.isPlaying" d="M8 5v14m8-14v14" stroke-width="4"/>
+                            </svg>
+                            <span x-text="$store.player.isPlaying ? '{{ t.player_pause }}' : '{{ t.player_play }}'"></span>
+                        </button>
+                        {% if !guest %}
+                        <button type="button" class="media-action labelled" data-online-only x-show="$store.library.similarityTrackId(track)"
+                                @click="close(true); $store.library.searchSimilar(track)">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M6 10h2l1-3 2 6 1-3h2"/></svg>{{ t.player_find_similar }}
+                        </button>
+                        {% endif %}
+                    </div>
+                    <div class="media-action-group">
+                        {% if !guest %}
+                        <button type="button" class="media-action" data-online-only x-show="canCollect"
+                                :aria-pressed="$store.library.searchTrackLiked(track)" @click="$store.library.toggleTrackLike(track)"
+                                aria-label="{{ t.player_like }}" title="{{ t.player_like }}">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path class="heart-shape" d="M20.8 4.6a5.5 5.5 0 0 0-7.7 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.7 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8z"/></svg>
+                        </button>
+                        <button type="button" class="media-action" data-online-only x-show="canCollect"
+                                @click="close(true); $store.library.addTrackToPlaylist(track)" aria-label="{{ t.player_add_to_playlist }}" title="{{ t.player_add_to_playlist }}">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h16M3 11h12M3 17h7m8-4v8m-4-4h8"/></svg>
+                        </button>
+                        {% endif %}
+                        <button type="button" class="media-action" @click="$store.queue.addToEnd([track]); close()"
+                                aria-label="{{ t.player_add_to_queue }}" title="{{ t.player_add_to_queue }}">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h16M3 11h16M3 17h8m5-4 5 4-5 4z"/></svg>
+                        </button>
+                        <button type="button" class="media-action" data-online-only x-show="canShare" @click="$store.sharing.copyTrack(track,$el)"
+                                aria-label="{{ t.player_share_track }}" title="{{ t.player_share_track }}">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m9 10.5 6-4m-6 7 6 4"/></svg>
+                        </button>
+                    </div>
+                </div>
+                <div class="artwork-details" x-show="detailRows.length">{% include "player/detail_table.html" %}</div>
             </article>
         </template>
     </div>

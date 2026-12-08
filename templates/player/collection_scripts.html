@@ -177,7 +177,8 @@ document.addEventListener('alpine:init', () => {
             this.cancelDrag();
             const handle = event.currentTarget;
             const list = handle.closest('.shortcut-pin-list');
-            const scroller = list.closest('.mobile-drawer-body') || list.closest('.music-nav');
+            const scroller = list.closest('.music-nav');
+            const horizontal = Alpine.store('mobile').phone;
             const pointer = event.pointerId;
             const listeners = new AbortController();
             const options = {signal:listeners.signal};
@@ -189,20 +190,25 @@ document.addEventListener('alpine:init', () => {
                 const bounds = list.getBoundingClientRect();
                 const port = scroller.getBoundingClientRect();
                 this.dropBeforeHref = undefined;
-                if (x < bounds.left || x > bounds.right || y < Math.max(bounds.top, port.top) - 8 || y > Math.min(bounds.bottom, port.bottom) + 8) return;
+                if (x < Math.max(bounds.left, port.left) - 8 || x > Math.min(bounds.right, port.right) + 8 ||
+                    y < Math.max(bounds.top, port.top) - 8 || y > Math.min(bounds.bottom, port.bottom) + 8) return;
                 this.dropBeforeHref = null;
                 for (const row of list.querySelectorAll('[data-pin-href]')) {
                     if (row.dataset.pinHref === item.href) continue;
                     const rect = row.getBoundingClientRect();
-                    if (y < rect.top + rect.height / 2) {
+                    if (horizontal ? x < rect.left + rect.width / 2 : y < rect.top + rect.height / 2) {
                         this.dropBeforeHref = row.dataset.pinHref;
                         break;
                     }
                 }
-                const lastScroll = scroller.scrollTop;
-                if (y < port.top + 28) scroller.scrollTop -= 8;
-                else if (y > port.bottom - 28) scroller.scrollTop += 8;
-                if (scroller.scrollTop !== lastScroll) frame = requestAnimationFrame(update);
+                const axis = horizontal ? 'scrollLeft' : 'scrollTop';
+                const position = horizontal ? x : y;
+                const start = horizontal ? port.left : port.top;
+                const end = horizontal ? port.right : port.bottom;
+                const lastScroll = scroller[axis];
+                if (position < start + 28) scroller[axis] -= 8;
+                else if (position > end - 28) scroller[axis] += 8;
+                if (scroller[axis] !== lastScroll) frame = requestAnimationFrame(update);
             };
             const finish = (commit = false) => {
                 if (frame) cancelAnimationFrame(frame);
@@ -236,6 +242,7 @@ document.addEventListener('alpine:init', () => {
             handle.addEventListener('lostpointercapture', cancelPointer, options);
             handle.addEventListener('pointercancel', cancelPointer, options);
             window.addEventListener('blur', cancelPointer, options);
+            window.addEventListener('resize', cancelPointer, options);
             window.addEventListener('keydown', e => {
                 if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(); }
             }, {...options, capture:true});

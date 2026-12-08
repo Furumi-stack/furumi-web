@@ -1,0 +1,42 @@
+<template x-if="$store.library.isSimilaritySearch">
+    <section class="search-similarity-heading" aria-labelledby="similarity-sources-title">
+        <header class="similarity-summary">
+            <h1 id="similarity-sources-title">{{ t.player_similarity_sources }}</h1>
+            <span class="similarity-stats" x-show="!$store.library.searchLoading && !$store.library.similaritySearchError"
+                  x-data="{ get stats() { return $store.library.similaritySearchStats } }">
+                <span x-text="formatArtistCount(stats.tracks, 'tracks')"></span>
+                · {{ t.player_artists }} <span x-text="stats.artists"></span>
+                <span x-show="!stats.loading"> · {{ t.player_peers }} <span x-text="stats.peers"></span> · <span x-text="$store.library.formatSearchDuration(stats.elapsed_ms)"></span></span>
+            </span>
+        </header>
+        <ul class="similarity-sources">
+            <template x-for="track in $store.library.similaritySources" :key="track.id">
+                <li class="similarity-source" data-track-quick-actions
+                    :class="{playing: $store.player.currentTrack && $store.queue._trackIdentity($store.player.currentTrack) === $store.queue._trackIdentity(track)}">
+                    <template x-if="track.title">
+                        <div class="source-track">
+                            <button type="button" class="source-play" :aria-label="'{{ t.player_play }} · ' + track.title"
+                                    @click="$store.library.playSimilarityResult(track, $store.library.similaritySources.filter(item => item.title))" @keydown.space.stop>
+                                <span class="source-art">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+                                    <template x-if="track.cover_url"><img x-artwork="track.cover_url" alt="" loading="lazy"></template>
+                                </span>
+                                <span class="source-title" x-text="track.title"></span>
+                            </button>
+                            <div class="source-artists" x-show="$store.library.trackArtistLinks(track).length">
+                                {% include "player/track_artist_links.html" %}
+                            </div>
+                            {% include "player/track_actions_button.html" %}
+                        </div>
+                    </template>
+                    <template x-if="!track.title">
+                        <div class="source-placeholder">
+                            <template x-if="$store.library.searchLoading"><span class="skeleton-bar" aria-hidden="true"></span></template>
+                            <span x-show="!$store.library.searchLoading" x-text="T.unknownTrack + ' · ' + (track.content_id?.slice(3, 11) || track.id)"></span>
+                        </div>
+                    </template>
+                </li>
+            </template>
+        </ul>
+    </section>
+</template>

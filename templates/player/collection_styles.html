@@ -34,7 +34,7 @@
 .collection-popup button {display:block;width:100%;border:0;padding:8px 12px;text-align:left;background:transparent;color:var(--text-primary);cursor:pointer}
 .collection-popup button:hover,.collection-more:hover {background:var(--bg-active)}
 .pin-feedback {
-    position:fixed; z-index:1000; left:16px; bottom:calc(var(--player-bar-space) + 12px);
+    position:fixed; z-index:1000; left:16px; bottom:calc(var(--player-bar-space) + var(--touch-nav-height, 0px) + 12px);
     display:grid; grid-template-columns:minmax(0,1fr); gap:6px; max-width:min(360px,calc(100vw - 32px)); max-height:35dvh;
     overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
 }
@@ -51,9 +51,7 @@
 }
 .pin-undo-notice button:hover,.pin-undo-notice button:focus-visible {background:var(--bg-active)}
 .pin-undo-notice button:disabled {opacity:.6}
-.mobile-library-drawer .pin-feedback {position:static; flex:0 0 auto; max-width:100%}
-.mobile-library-drawer .pin-undo-notice button {min-height:44px}
-.pin-undo-notice .pin-notice-close, .mobile-library-drawer .pin-undo-notice .pin-notice-close {
+.pin-undo-notice .pin-notice-close {
     position:absolute; top:1px; left:1px; display:grid; place-items:center; width:26px; height:26px;
     min-height:0; padding:0; color:var(--text-secondary);
 }

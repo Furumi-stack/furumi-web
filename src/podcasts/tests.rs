@@ -30,7 +30,7 @@ fn renders_podcast_navigation_and_views() {
     let html = player.render().unwrap();
     assert_eq!(
         html.matches("href=\"#podcasts\" class=\"podcast-nav\"").count(),
-        2
+        1
     );
     assert!(html.contains("/api/podcasts/action"));
     assert!(

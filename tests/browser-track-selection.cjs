@@ -14,7 +14,7 @@ async function check(browser,width){
   if(u.pathname==='/api/player/playlists/7')return route.fulfill({json:{...lists[0],tracks:tracks.map((t,i)=>({...t,playlist_track_id:i+1}))}});
   if(u.pathname==='/api/player/playlists')return route.fulfill({json:lists});
   if(u.pathname==='/api/player/shares')return route.fulfill({json:{url:'/share/test'}});
-  if(u.pathname==='/api/player/similarity')return route.fulfill({json:{label:'Mix',tracks:[track(14,'Radio result')],federation_tracks:[]}});
+  if(u.pathname==='/api/player/similarity')return route.fulfill({json:{seed_tracks:[tracks[0],tracks[1]],tracks:[track(14,'Radio result')],federation_tracks:[]}});
   if(u.pathname==='/api/player/me')return route.fulfill({json:{name:'Demo'}});
   if(u.pathname==='/api/player/track-archive')return route.fulfill({contentType:'application/zip',body:Buffer.from('test archive')});
   return route.fulfill({json:[]});
@@ -23,6 +23,9 @@ async function check(browser,width){
  const list=page.locator('.playlist-detail-view'),rows=list.locator('.playlist-track-row');
  await rows.last().waitFor();
  const heights=()=>rows.evaluateAll(els=>els.map(el=>el.offsetHeight));
+ const toolbar=list.locator('.selection-toolbar');
+ const idle=await toolbar.boundingBox(), header=await list.locator('.track-list-header').boundingBox();
+ assert.ok(idle.width<=44 && idle.y<header.y+header.height && header.y<idle.y+idle.height,'idle toggle shares the column header');
  const initial=await heights();
  if(width===320){
   const session=await page.context().newCDPSession(page);
@@ -37,6 +40,15 @@ async function check(browser,width){
   await session.detach();
  }
  await list.getByRole('button',{name:'Select tracks',exact:true}).click();
+ await page.evaluate(() => {
+  const playlist=Alpine.store('library').currentPlaylist;
+  window.shortPlaylist=playlist.tracks;
+  playlist.tracks=[...playlist.tracks,...Array.from({length:42},(_,i)=>({...playlist.tracks[0],id:100+i,playlist_track_id:100+i}))];
+ });
+ await rows.nth(35).scrollIntoViewIfNeeded();
+ const pinned=await toolbar.boundingBox(),contentBounds=await page.locator('#center-scroll').boundingBox();
+ assert.ok(Math.abs(pinned.y-contentBounds.y)<=1 && pinned.height<=44 && pinned.width>idle.width*3,'selection actions stay at the top after scrolling');
+ await page.evaluate(()=>{Alpine.store('library').currentPlaylist.tracks=window.shortPlaylist;document.querySelector('#center-scroll').scrollTop=0;});
  const checkboxes=rows.locator('.pick-check input');
  await checkboxes.nth(2).check();await checkboxes.nth(0).check();
  await list.getByRole('status').filter({hasText:'2 selected'}).waitFor();
@@ -62,6 +74,15 @@ async function check(browser,width){
  await action('similar');await page.waitForURL('**/#similar?tracks=11,12');
  await page.waitForFunction(()=>Alpine.store('queue').tracks[0]?.id===14);
  assert.deepEqual(requests.filter(([url])=>url.includes('/similarity')).map(([,body])=>body.track_ids),[[11,12]]);
+ const sources = page.locator('.similarity-source');
+ assert.deepEqual(await sources.locator('.source-title').allTextContents(),tracks.slice(0,2).map(t=>t.title));
+ await page.reload();
+ await sources.nth(1).getByRole('button',{name:'Play · Second recording'}).click();
+ await page.waitForFunction(()=>Alpine.store('queue').tracks[Alpine.store('queue').currentIndex]?.id===12);
+ await sources.nth(1).locator('.track-more-btn').click();
+ await page.locator('#track-action-menu [data-action="info"]').click();
+ await page.locator('.info-modal').getByText('Second recording',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Close',exact:true}).click();
  await page.evaluate(()=>{
   const q=Alpine.store('queue'), player=Alpine.store('player');
   const track=q.tracks[0];
