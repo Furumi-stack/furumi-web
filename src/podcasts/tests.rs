@@ -39,6 +39,7 @@ fn renders_podcast_navigation_and_views() {
         "podcast navigation must be registered before library.init restores the hash"
     );
     if std::env::var_os("FURU_PODCAST_RENDER_FIXTURE").is_some() {
+        std::fs::write("target/player-typeset.js", crate::offline::TYPESET).unwrap();
         std::fs::write("target/podcast-player-fixture.html", html).unwrap();
         let shared = crate::player::PlayerPageTemplate {
             guest: true,

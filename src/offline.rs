@@ -4,6 +4,11 @@ use cot::http::{HeaderValue, Response, StatusCode};
 use cot::session::Session;
 
 pub(crate) const CATALOG: &str = include_str!("player/offline-catalog.js");
+pub(crate) const TYPESET: &str = concat!(
+    include_str!("../templates/player/viz/engine.js"),
+    "\n",
+    include_str!("../templates/player/viz/typeset.js")
+);
 
 fn asset(content_type: &'static str, body: &'static str) -> cot::Result<Response<Body>> {
     Ok(Response::builder()
@@ -30,6 +35,10 @@ pub(crate) async fn worker() -> cot::Result<Response<Body>> {
 
 pub(crate) async fn catalog() -> cot::Result<Response<Body>> {
     asset("text/javascript; charset=utf-8", CATALOG)
+}
+
+pub(crate) async fn typeset() -> cot::Result<Response<Body>> {
+    asset("text/javascript; charset=utf-8", TYPESET)
 }
 
 pub(crate) async fn manifest() -> cot::Result<Response<Body>> {

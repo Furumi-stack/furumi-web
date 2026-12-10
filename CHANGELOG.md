@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.17.2 — 2026-12-10
+
+- Typeset keeps a continuous, borderless progress rail, with compact timestamps and a larger clock that fills from left to right.
+- Visualizations load on selection and release their execution context when switching views or closing lyrics.
+- Full-screen lyrics and Typeset support tap-to-reveal controls. Controllers follow the active device's lyrics and show decorative motion when playing remotely.
+- Cached background gradients, incremental spectrogram updates and independent audio sampling reduce rendering work.
+
 ## v0.17.1 — 2026-12-10
 
 - Typeset shows album art more often and keeps one instance of each widget on screen.

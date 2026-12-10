@@ -2,7 +2,7 @@
  * "Typeset": procedural lyric typography + audio-reactive widgets.
  *
  * Demonstrates the whole platform surface: line timing and prediction (a
- * line's tiles live exactly until the next line), the beat grid (spawn and
+ * line's tiles stay visible until the next line), the beat grid (spawn and
  * stagger times snap to beats), 31-band spectrum + history (spectrogram),
  * oscilloscope buffer, onset pulse, album-art palette and track metadata.
  * Everything is drawn on one canvas; per-frame work allocates nothing.
@@ -24,7 +24,9 @@ const LOOKS = [
     { id: 'heavy',   family: 'Georgia,"Times New Roman",serif',                                             weight: 900, italic: true,  track: 0,    lh: 1.02, fill: 'block',   enter: ['flip', 'drop'],           exit: ['collapse', 'fall'] },
     { id: 'cond',    family: '"Avenir Next Condensed","Arial Narrow","Helvetica Neue",system-ui,sans-serif', weight: 600, upper: true,  track: 0.09, lh: 1.1,  fill: 'grad',    enter: ['wipe', 'slide', 'rise'],  exit: ['wipeOut', 'slideOff'] },
 ];
-const AMBIENT = ['art', 'title', 'spectrum', 'artist', 'scope', 'ring', 'spectrogram', 'release', 'timeline', 'marquee'];
+const AMBIENT = ['art', 'title', 'spectrum', 'artist', 'scope', 'ring', 'spectrogram', 'release', 'marquee'];
+const AUDIO_METERS = new Set(['spectrum', 'scope', 'spectrogram']);
+const REMOTE_AMBIENT = AMBIENT.filter(kind => !AUDIO_METERS.has(kind));
 const LABEL = { title: 'TRACK', artist: 'ARTIST', release: 'RELEASE' };
 const MONO = '"SF Mono",Menlo,Consolas,"Courier New",monospace';
 
@@ -35,26 +37,35 @@ function roundRect(ctx, x, y, w, h, r) {
     ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
 }
 const pick = (rand, list) => list[(rand() * list.length) | 0];
-const mmss = s => { s = Math.max(0, Math.floor(s)); return String((s / 60) | 0).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
+const clockText = seconds => {
+    const minutes = Math.floor(seconds / 60), ss = String(seconds % 60).padStart(2, '0');
+    return minutes < 60 ? minutes + ':' + ss : Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0') + ':' + ss;
+};
+const CLOCK_FONT = '650 64px "Avenir Next","Segoe UI",system-ui,sans-serif';
 
 FurumiViz.register({
     id: 'typeset',
     name: { en: 'Typeset', ru: 'Типографика' },
     create(env) {
         const measure = document.createElement('canvas').getContext('2d');
+        const clock = {second:-1, duration:-1, elapsed:'', total:'', width:0, since:0};
+        let stageBottom = 0;
+        const sky = document.createElement('canvas'), skyCtx = sky.getContext('2d', {alpha:false});
+        const skyFrame = document.createElement('canvas'), skyFrameCtx = skyFrame.getContext('2d', {alpha:false});
+        let nextSkyAt = 0;
         const widthCache = new Map();
         const tiles = [], pool = [];
         const rings = [];
         const lut = new Uint32Array(64);
-        const spectro = { canvas: document.createElement('canvas'), ctx: null, image: null, view: null, frame: -1 };
-        spectro.canvas.width = HIST; spectro.canvas.height = NB;
+        const spectro = { canvas: document.createElement('canvas'), ctx: null, image: null, view: null, count: -1 };
+        spectro.canvas.width = HIST * 2; spectro.canvas.height = NB;
         spectro.ctx = spectro.canvas.getContext('2d');
         spectro.image = spectro.ctx.createImageData(HIST, NB);
         spectro.view = new Uint32Array(spectro.image.data.buffer);
         const sprites = new Float32Array(64 * 4);
         let W = 0, H = 0, top = 0, bottom = 0, cols = 24, rows = 14, cell = 60, rowHeight = 60, grid = new Int16Array(1);
         let lookBag = [], ambientBag = [], lastLook = -1;
-        let lastIndex = -2, nextAmbientBeat = 0, lastBeatIndex = -1, lastRing = -9;
+        let lastIndex = -2, lastLines = null, remote = false, nextAmbientBeat = 0, lastBeatIndex = -1, lastRing = -9;
         let trackKey = null, nextCoverAt = 0;
         let hue = 200, hue2 = 340, bgCss = '#07090c', bgKey = -1, paletteKey = '';
         let bootLeft = 4;
@@ -67,8 +78,12 @@ FurumiViz.register({
             return LOOKS[lastLook];
         }
         function nextAmbient(f) {
-            if (!ambientBag.length) { ambientBag = AMBIENT.slice(); for (let i = ambientBag.length - 1; i > 0; i--) { const j = (f.rand() * (i + 1)) | 0; [ambientBag[i], ambientBag[j]] = [ambientBag[j], ambientBag[i]]; } }
+            if (!ambientBag.length) { ambientBag = (remote ? REMOTE_AMBIENT : AMBIENT).slice(); for (let i = ambientBag.length - 1; i > 0; i--) { const j = (f.rand() * (i + 1)) | 0; [ambientBag[i], ambientBag[j]] = [ambientBag[j], ambientBag[i]]; } }
             return ambientBag.pop();
+        }
+        function resetAmbient(f) {
+            bootLeft = 4; nextAmbientBeat = f.audio.beatIndex; lastBeatIndex = -1;
+            ambientBag = ['artist', 'title', remote ? 'ring' : 'spectrum', 'art'];
         }
         const fontOf = (look, size) => `${look.italic ? 'italic ' : ''}${look.weight} ${size}px ${look.family}`;
         function wordWidth(look, word) {
@@ -113,9 +128,16 @@ FurumiViz.register({
 
         /* ---------------- occupancy grid ---------------- */
         function relayout(w, h, f) {
-            if (w === W && h === H && top === f.stage.top && bottom === f.stage.bottom) return;
+            if (w === W && h === H && top === f.stage.top && stageBottom === f.stage.bottom) return;
             const oldCols = cols, oldRows = rows, rotated = (w < h) !== (W < H);
-            W = w; H = h; top = f.stage.top; bottom = f.stage.bottom;
+            W = w; H = h; top = f.stage.top; stageBottom = f.stage.bottom;
+            const available = stageBottom - top;
+            bottom = stageBottom - Math.min(available * 0.35, clamp(available * 0.16, 48, 116));
+            const skyScale = Math.min(1, 320 / Math.max(w, h));
+            const skyW = Math.max(1, Math.round(w * skyScale)), skyH = Math.max(1, Math.round(h * skyScale));
+            if (sky.width !== skyW || sky.height !== skyH) {
+                sky.width = skyW; sky.height = skyH; nextSkyAt = 0;
+            }
             cols = w > h * 1.1 ? 24 : w > h * 0.8 ? 16 : 10;
             cell = w / cols; rows = Math.max(1, Math.round((bottom - top) / cell));
             rowHeight = (bottom - top) / rows;
@@ -131,6 +153,7 @@ FurumiViz.register({
                 zone.cy = Math.min(rows - zone.ch, Math.round(zone.cy * rows / oldRows));
                 positionTile(tile);
                 if (tile.kind === 'text' && !setText(tile, tile.text, tile.look)) {
+                    if (tile.z === 1 && tile.life === Infinity) lastIndex = -2;
                     recycle(tiles.splice(i, 1)[0]);
                 } else mark(zone, 1);
             }
@@ -191,6 +214,10 @@ FurumiViz.register({
         }
         function keep(tile, widget = null) { tile.widget = widget; mark(tile.zone, 1); tiles.push(tile); }
         function recycle(tile) { tile.lines = null; tile.grad = null; tile.look = null; pool.push(tile); }
+        function removeTile(i) {
+            const tile = tiles.splice(i, 1)[0];
+            mark(tile.zone, -1); recycle(tile);
+        }
         function forceExit(f, tile, after) { const end = f.t + after; if (tile.t0 + tile.delay + tile.life > end) tile.life = end - tile.t0 - tile.delay; }
 
         function styleTile(f, tile, look, hueA) {
@@ -276,14 +303,12 @@ FurumiViz.register({
             n = Math.min(n, words, W < 520 ? 2 : 3);
             let parts = splitInto(text, n);
             if (new Set(parts).size !== parts.length) parts = [text];
-            // Predicted lifetime: until the next line begins (the engine already knows it).
-            const remain = clamp(f.lyrics.end - f.playback.position, 0.9, 14) - 0.12;
             const step = Math.max(0.1, beatLen / 2);
             for (let i = 0; i < parts.length; i++) {
                 const part = parts[i];
                 const continuing = tiles.find(tile => tile.z === 1 && tile.text === part);
                 if (continuing) {
-                    continuing.life = f.t + remain - continuing.t0 - continuing.delay;
+                    continuing.life = Infinity;
                     continue;
                 }
                 let tile = null;
@@ -294,14 +319,14 @@ FurumiViz.register({
                     const fh = portrait ? 0.3 + f.rand() * 0.35 : clamp((0.1 + f.rand() * 0.3) * (0.8 + longness * 0.2) + attempt * 0.02, 0.1, 0.8);
                     const zone = place(f, Math.round(cols * fw), Math.round(rows * fh), 12);
                     if (!zone) continue;
-                    const candidate = newTile(f, 'text', zone, remain, i * step);
+                    const candidate = newTile(f, 'text', zone, Infinity, i * step);
                     styleTile(f, candidate, look, hueA + i * 6);
                     if (setText(candidate, part, look) && candidate.size >= Math.min(W, H) * 0.052) tile = candidate;
                     else if (attempt === 9 && candidate.lines) tile = candidate;
                     else recycle(candidate);
                 }
                 if (!tile) continue;
-                tile.z = 1; tile.enterDur = natural ? 0.55 : 0.3; tile.life = Math.max(0.6, remain - tile.delay);
+                tile.z = 1; tile.enterDur = natural ? 0.55 : 0.3;
                 tile.exitDur = 0.42; tile.react = 0.025 + f.rand() * 0.035;
                 keep(tile);
                 if (i === 0 && f.t - lastRing > 0.5) { lastRing = f.t; addRing(f, tile.cx, tile.cy, tile.hue); }
@@ -326,7 +351,6 @@ FurumiViz.register({
                 case 'spectrum': zone = place(f, Math.round(cols * (0.28 + f.rand() * 0.2)), Math.round(rows * (0.1 + f.rand() * 0.1))); break;
                 case 'scope': zone = place(f, Math.round(cols * (0.28 + f.rand() * 0.22)), Math.round(rows * (0.09 + f.rand() * 0.07))); break;
                 case 'spectrogram': zone = place(f, Math.round(cols * (0.3 + f.rand() * 0.25)), Math.round(rows * (0.14 + f.rand() * 0.12))); break;
-                case 'timeline': zone = place(f, Math.round(cols * (0.28 + f.rand() * 0.1)), Math.max(2, Math.round(rows * 0.13))); break;
                 case 'marquee': zone = place(f, cols, Math.max(1, Math.round(rows * 0.075)), 10); break;
                 default: {
                     const text = kind === 'title' ? tr.title : kind === 'artist' ? tr.artist : tr.release;
@@ -414,7 +438,7 @@ FurumiViz.register({
             const letters = tile.chars && p < 1 ? p : 1;
             for (let i = 0; i < n; i++) {
                 const line = tile.lines[i], y = top + i * lh;
-                if (tile.chars) {
+                if (tile.chars && (letters < 1 || (look.track && !('letterSpacing' in ctx)))) {
                     const count = line.text.length, left = -line.width / 2;
                     ctx.textAlign = 'left';
                     for (let c = 0; c < count; c++) {
@@ -430,9 +454,11 @@ FurumiViz.register({
                     ctx.globalAlpha = tile.alpha;
                 } else {
                     ctx.textAlign = 'center';
-                    if (look.fill === 'outline') { ctx.globalAlpha = tile.alpha * 0.1; ctx.fillText(line.text, 0, y); ctx.globalAlpha = tile.alpha; ctx.strokeText(line.text, 0, y); }
+                    if (look.track) ctx.letterSpacing = (look.track * size) + 'px';
+                    if (look.fill === 'outline') { if (!tile.chars) { ctx.globalAlpha = tile.alpha * 0.1; ctx.fillText(line.text, 0, y); ctx.globalAlpha = tile.alpha; } ctx.strokeText(line.text, 0, y); }
                     else ctx.fillText(line.text, 0, y);
-                    if (tile.echo && f.audio.beat > 0.05 && !f.reduced) {
+                    if (look.track) ctx.letterSpacing = '0px';
+                    if (!tile.chars && tile.echo && f.audio.beat > 0.05 && !f.reduced) {
                         ctx.globalAlpha = tile.alpha * f.audio.beat * 0.28; ctx.fillStyle = tile.accent;
                         ctx.fillText(line.text, size * 0.035 * f.audio.beat, y + size * 0.03 * f.audio.beat);
                         ctx.fillStyle = look.fill === 'grad' ? tile.grad : look.fill === 'block' ? tile.ink : tile.color; ctx.globalAlpha = tile.alpha;
@@ -510,20 +536,24 @@ FurumiViz.register({
             const a = f.audio, w = tile.w - 16, h = tile.h / 2 - 8, wave = a.wave, n = wave.length;
             panel(ctx, tile);
             ctx.lineJoin = 'round';
+            ctx.beginPath();
+            for (let i = 0; i < n; i += 2) { const x = -w / 2 + i / (n - 1) * w, y = wave[i] * h * (0.6 + a.energy * 0.6); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }
             for (let pass = 0; pass < 2; pass++) {
                 ctx.strokeStyle = pass ? tile.color : tile.accent; ctx.lineWidth = pass ? 1.5 : 5; ctx.globalAlpha *= pass ? 1 : 0.28;
-                ctx.beginPath();
-                for (let i = 0; i < n; i += 2) { const x = -w / 2 + i / (n - 1) * w, y = wave[i] * h * (0.6 + a.energy * 0.6); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }
                 ctx.stroke(); if (!pass) ctx.globalAlpha /= 0.28;
             }
         }
 
         function drawRing(ctx, tile, f) {
             const a = f.audio, r0 = tile.w * 0.26 * (1 + a.bass * 0.18), len = tile.w * 0.22, spokes = NB * 2;
+            const time = f.reduced ? 0 : remote ? f.playback.position : f.t;
             ctx.strokeStyle = tile.accent; ctx.lineWidth = Math.max(1.5, tile.w * 0.012); ctx.lineCap = 'round';
             ctx.beginPath();
             for (let i = 0; i < spokes; i++) {
-                const k = i < NB ? i : spokes - 1 - i, ang = i / spokes * TAU + f.t * 0.2 * (1 + a.treble), v = a.bands[k] * len + 2;
+                const angle = i / spokes * TAU, ang = angle + time * 0.2 * (1 + a.treble);
+                const ray = remote ? 0.45 + 0.22 * Math.sin(angle * 3 + time) + 0.15 * Math.cos(angle * 5 - time) + (f.reduced ? 0 : a.pulse * 0.2)
+                    : a.bands[i < NB ? i : spokes - 1 - i];
+                const v = ray * len + 2;
                 const c = Math.cos(ang), s = Math.sin(ang);
                 ctx.moveTo(c * r0, s * r0); ctx.lineTo(c * (r0 + v), s * (r0 + v));
             }
@@ -533,37 +563,81 @@ FurumiViz.register({
         }
 
         function updateSpectrogram(f) {
-            if (spectro.frame === f.n) return;
-            spectro.frame = f.n;
-            const a = f.audio, v = spectro.view;
-            for (let x = 0; x < HIST; x++) {
-                const idx = ((a.histHead + 1 + x) % HIST) * NB;
-                for (let y = 0; y < NB; y++) v[(NB - 1 - y) * HIST + x] = lut[Math.min(63, (a.hist[idx + y] * 63) | 0)];
+            const a = f.audio;
+            if (spectro.count === a.histCount) return;
+            let pending = spectro.count < 0 ? HIST : Math.min(HIST, a.histCount - spectro.count);
+            spectro.count = a.histCount;
+            let start = (a.histHead + HIST + 1 - pending) % HIST;
+            // Mirror each new strip so the chronological window is one continuous image across a wrap.
+            while (pending > 0) {
+                const len = Math.min(pending, HIST - start);
+                for (let x = start; x < start + len; x++) {
+                    for (let y = 0; y < NB; y++) {
+                        spectro.view[(NB - 1 - y) * HIST + x] = lut[Math.min(63, (a.hist[x * NB + y] * 63) | 0)];
+                    }
+                }
+                spectro.ctx.putImageData(spectro.image, 0, 0, start, 0, len, NB);
+                spectro.ctx.putImageData(spectro.image, HIST, 0, start, 0, len, NB);
+                pending -= len; start = 0;
             }
-            spectro.ctx.putImageData(spectro.image, 0, 0);
         }
         function drawSpectrogram(ctx, tile, f) {
             updateSpectrogram(f);
             const w = tile.w, h = tile.h;
             ctx.save(); ctx.beginPath(); roundRect(ctx, -w / 2, -h / 2, w, h, Math.min(14, h * 0.15)); ctx.clip();
             ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'low';
-            ctx.drawImage(spectro.canvas, -w / 2, -h / 2, w, h);
+            ctx.drawImage(spectro.canvas, (f.audio.histHead + 1) % HIST, 0, HIST, NB, -w / 2, -h / 2, w, h);
             ctx.restore();
             ctx.strokeStyle = hsl(tile.hue, 0.7, 0.6, 0.4); ctx.lineWidth = 1; ctx.beginPath(); roundRect(ctx, -w / 2, -h / 2, w, h, Math.min(14, h * 0.15)); ctx.stroke();
         }
 
-        function drawTimeline(ctx, tile, f) {
-            const pb = f.playback, w = tile.w, h = tile.h;
-            panel(ctx, tile);
-            const size = Math.min(h * 0.46, w * 0.2);
-            ctx.font = `700 ${size}px ${MONO}`; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = tile.color;
-            ctx.fillText(mmss(pb.position), -w / 2 + 14, -h / 2 + size + 10);
-            ctx.font = `600 ${size * 0.42}px ${MONO}`; ctx.textAlign = 'right'; ctx.fillStyle = tile.accent;
-            ctx.fillText(pb.duration ? mmss(pb.duration) : '--:--', w / 2 - 14, -h / 2 + size + 10);
-            const by = h / 2 - 14, bw = w - 28;
-            ctx.fillStyle = 'rgba(255,255,255,.15)'; ctx.fillRect(-bw / 2, by - 2, bw, 4);
-            ctx.fillStyle = tile.accent; ctx.fillRect(-bw / 2, by - 2, bw * pb.progress, 4);
-            ctx.beginPath(); ctx.arc(-bw / 2 + bw * pb.progress, by, 4 + f.audio.pulse * 3, 0, TAU); ctx.fill();
+        function drawTimeline(ctx, f) {
+            const pb = f.playback, gutter = clamp(W * 0.05, 12, 56);
+            let left = gutter, right = W - gutter;
+            const height = stageBottom - bottom, menu = f.stage.menu;
+            if (menu && menu.y < stageBottom && menu.y + menu.h > bottom) {
+                if (menu.x > W - menu.x - menu.w) right = Math.min(right, menu.x - 4);
+                else left = Math.max(left, menu.x + menu.w + 4);
+            }
+            const width = right - left;
+            if (width < 2 || height < 3) return;
+            const sec = Math.max(0, Math.floor(pb.position)), duration = Math.floor(pb.duration);
+            if (sec !== clock.second) {
+                clock.second = sec; clock.elapsed = clockText(sec);
+                measure.font = CLOCK_FONT; clock.width = measure.measureText(clock.elapsed).width;
+            }
+            if (duration !== clock.duration) {
+                clock.duration = duration; clock.total = duration > 0 ? clockText(duration) : '';
+            }
+            const phase = (f.t - clock.since) % 18;
+            const display = f.reduced ? Number(phase >= 10) : smoothstep(9.84, 10, phase) * (1 - smoothstep(17.84, 18, phase));
+            const small = Math.min(15, height * 0.36, width * 0.08);
+            const large = Math.min(96, height * 0.89, width * 0.70 * 64 / clock.width);
+            const scale = lerp(small, large, display) / 64;
+            const rail = stageBottom - Math.min(4, height * 0.08);
+            const progress = clamp(pb.progress), accent = hsl(hue2, 0.72, 0.78);
+            ctx.save();
+            ctx.fillStyle = 'rgba(255,255,255,.26)'; ctx.fillRect(left, rail - 1, width, 2);
+            if (pb.duration > 0) {
+                ctx.fillStyle = accent; ctx.fillRect(left, rail - 1, width * progress, 2);
+                const marker = Math.min(2, width / 2);
+                ctx.beginPath(); ctx.arc(left + marker + (width - 2 * marker) * progress, rail, marker, 0, TAU); ctx.fill();
+            }
+            const baseline = rail - Math.min(9, height * 0.19);
+            ctx.font = CLOCK_FONT; ctx.textBaseline = 'alphabetic';
+            ctx.save(); ctx.translate(left, baseline); ctx.scale(scale, scale); ctx.textAlign = 'left';
+            ctx.fillStyle = '#e2e8e8'; ctx.fillText(clock.elapsed, 0, 0);
+            if (display > 0 && progress > 0) {
+                // Fill up to the exact playhead fraction, including through the middle of a glyph.
+                ctx.beginPath(); ctx.rect(0, -72, clock.width * progress, 88); ctx.clip();
+                ctx.fillStyle = accent; ctx.globalAlpha = display; ctx.fillText(clock.elapsed, 0, 0);
+            }
+            ctx.restore();
+            if (clock.total) {
+                ctx.translate(right, baseline); ctx.scale(small / 64, small / 64);
+                ctx.textAlign = 'right'; ctx.fillStyle = '#c9d2d3'; ctx.fillText(clock.total, 0, 0);
+            }
+            ctx.restore();
         }
 
         function drawMarquee(ctx, tile, f) {
@@ -614,7 +688,6 @@ FurumiViz.register({
                 case 'scope': drawScope(ctx, tile, f); break;
                 case 'ring': drawRing(ctx, tile, f); break;
                 case 'spectrogram': drawSpectrogram(ctx, tile, f); break;
-                case 'timeline': drawTimeline(ctx, tile, f); break;
                 case 'marquee': drawMarquee(ctx, tile, f); break;
             }
             ctx.restore();
@@ -625,6 +698,7 @@ FurumiViz.register({
             const pal = f.track.palette, key = pal.hue + ':' + pal.hue2 + ':' + pal.sat.toFixed(2);
             if (key === paletteKey) return;
             paletteKey = key;
+            spectro.count = -1;
             // Spectrogram colour ramp: near-black -> hue -> hue2 -> white.
             for (let i = 0; i < 64; i++) {
                 const v = i / 63, h = lerp(pal.hue, pal.hue2, smoothstep(0.3, 0.9, v)), l = 0.04 + v * 0.7, s = 0.85;
@@ -645,20 +719,17 @@ FurumiViz.register({
             hue = angleLerp(hue, pal.hue, 1 - Math.exp(-0.9 * f.dt)); hue2 = angleLerp(hue2, pal.hue2, 1 - Math.exp(-0.9 * f.dt));
             const key = Math.round(hue * 2);
             if (key !== bgKey) { bgKey = key; bgCss = hsl(hue, 0.35, 0.055); }
-            ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
-            ctx.fillStyle = bgCss; ctx.fillRect(0, 0, W, H);
-            const blobs = f.quality > 0.7 ? 3 : f.quality > 0.45 ? 2 : 1, m = Math.max(W, H), calm = f.reduced ? 0.25 : 1;
-            ctx.globalCompositeOperation = 'lighter';
-            for (let i = 0; i < blobs; i++) {
-                const ph = t * (0.05 + i * 0.03) * calm + i * 2.1;
-                const x = W * (0.5 + 0.38 * Math.sin(ph * 1.3 + i)), y = H * (0.5 + 0.34 * Math.cos(ph * 0.9 + i * 1.7));
-                const r = m * (0.42 + 0.1 * i + (i === 0 ? a.bass : i === 1 ? a.mid : a.treble) * 0.22);
-                const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-                const h = i === 1 ? hue2 : hue + i * 30;
-                g.addColorStop(0, hsl(h, 0.85, 0.5, 0.2 + a.energy * 0.12)); g.addColorStop(1, hsl(h, 0.85, 0.5, 0));
-                ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+            const calm = f.reduced ? 0.25 : 1;
+            if (skyFrame.width !== ctx.canvas.width || skyFrame.height !== ctx.canvas.height) {
+                skyFrame.width = ctx.canvas.width; skyFrame.height = ctx.canvas.height; nextSkyAt = 0;
             }
-            ctx.globalCompositeOperation = 'source-over';
+            if (t >= nextSkyAt) {
+                nextSkyAt = t + 1 / 15;
+                drawSky(f, calm);
+                skyFrameCtx.drawImage(sky, 0, 0, skyFrame.width, skyFrame.height);
+            }
+            ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+            ctx.drawImage(skyFrame, 0, 0, W, H);
             // Particles: stateless (position is a pure function of time), one path.
             const count = Math.round(56 * f.quality);
             ctx.fillStyle = hsl(hue2, 0.5, 0.85, 0.35); ctx.beginPath();
@@ -670,7 +741,28 @@ FurumiViz.register({
                 ctx.rect(x, y, s, s);
             }
             ctx.fill();
-            // Foot spectrum: the platform's band buffer used as plain geometry.
+            if (!remote) drawFootSpectrum(ctx, a);
+            if (a.beat > 0.02 && !f.reduced) { ctx.fillStyle = `rgba(255,255,255,${a.beat * 0.035})`; ctx.fillRect(0, 0, W, H); }
+        }
+
+        function drawSky(f, calm) {
+            const ctx = skyCtx, a = f.audio, t = f.t, m = Math.max(W, H);
+            ctx.setTransform(sky.width / W, 0, 0, sky.height / H, 0, 0);
+            ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = bgCss; ctx.fillRect(0, 0, W, H);
+            ctx.globalCompositeOperation = 'lighter';
+            const blobs = f.quality > 0.7 ? 3 : f.quality > 0.45 ? 2 : 1;
+            for (let i = 0; i < blobs; i++) {
+                const ph = t * (0.05 + i * 0.03) * calm + i * 2.1;
+                const x = W * (0.5 + 0.38 * Math.sin(ph * 1.3 + i)), y = H * (0.5 + 0.34 * Math.cos(ph * 0.9 + i * 1.7));
+                const r = m * (0.42 + 0.1 * i + (i === 0 ? a.bass : i === 1 ? a.mid : a.treble) * 0.22);
+                const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+                const h = i === 1 ? hue2 : hue + i * 30;
+                g.addColorStop(0, hsl(h, 0.85, 0.5, 0.2 + a.energy * 0.12)); g.addColorStop(1, hsl(h, 0.85, 0.5, 0));
+                ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+            }
+        }
+
+        function drawFootSpectrum(ctx, a) {
             const bw = W / NB, base = bottom, max = (bottom - top) * 0.22;
             ctx.fillStyle = hsl(hue, 0.7, 0.55, 0.16); ctx.beginPath();
             for (let i = 0; i < NB; i++) { const v = a.bands[i] * max; ctx.rect(i * bw + 1, base - v, bw - 2, v); }
@@ -678,9 +770,6 @@ FurumiViz.register({
             ctx.fillStyle = hsl(hue2, 0.7, 0.7, 0.35); ctx.beginPath();
             for (let i = 0; i < NB; i++) ctx.rect(i * bw + 1, base - a.peaks[i] * max - 2, bw - 2, 2);
             ctx.fill();
-            // Progress hairline.
-            ctx.fillStyle = hsl(hue, 0.8, 0.65, 0.5); ctx.fillRect(0, 0, W * f.playback.progress, 2);
-            if (a.beat > 0.02 && !f.reduced) { ctx.fillStyle = `rgba(255,255,255,${a.beat * 0.035})`; ctx.fillRect(0, 0, W, H); }
         }
 
         function drawRings(ctx, f) {
@@ -699,11 +788,16 @@ FurumiViz.register({
 
         function direct(f) {
             const ly = f.lyrics, a = f.audio;
-            // Lyrics: new line -> new tiles. Seeks retire everything still on stage first.
-            if (ly.index !== lastIndex) {
-                const natural = ly.index === lastIndex + 1 && lastIndex >= 0;
-                if (!natural) for (const tile of tiles) if (tile.z === 1) forceExit(f, tile, 0.05 + f.rand() * 0.15);
-                lastIndex = ly.index;
+            if (remote !== f.playback.remote) {
+                remote = f.playback.remote;
+                if (remote) for (let i = tiles.length - 1; i >= 0; i--) if (AUDIO_METERS.has(tiles[i].kind)) removeTile(i);
+                resetAmbient(f);
+            }
+            // The playhead owns lyric lifetime, even across a pause or a long instrumental gap.
+            if (ly.index !== lastIndex || ly.lines !== lastLines) {
+                const natural = ly.lines === lastLines && ly.index === lastIndex + 1 && lastIndex >= 0;
+                for (const tile of tiles) if (tile.z === 1) forceExit(f, tile, 0);
+                lastIndex = ly.index; lastLines = ly.lines;
                 if (ly.line) spawnLine(f, ly.line, natural);
             }
             // Ambient widgets on the beat grid.
@@ -734,9 +828,9 @@ FurumiViz.register({
             onTrack(f) {
                 // The engine also notifies us when the same track's artwork finishes loading.
                 if (trackKey === f.track.key) return;
-                trackKey = f.track.key; nextCoverAt = 0;
+                trackKey = f.track.key; nextCoverAt = 0; clock.since = f.t;
                 for (const tile of tiles) forceExit(f, tile, 0.05 + f.rand() * 0.2);
-                lastIndex = -2; bootLeft = 4; nextAmbientBeat = f.audio.beatIndex; lastBeatIndex = -1; ambientBag = []; ambientBag.push('timeline', 'title', 'spectrum', 'art'); lookBag = [];
+                lastIndex = -2; resetAmbient(f); lookBag = [];
             },
             frame(ctx, f) {
                 setPalette(f);
@@ -758,10 +852,11 @@ FurumiViz.register({
                 for (let pass = 0; pass < 2; pass++) for (let i = 0; i < tiles.length; i++) { const tile = tiles[i]; if ((tile.z | 0) === pass) drawTile(ctx, tile, f); }
                 drawRings(ctx, f);
                 ctx.restore();
+                drawTimeline(ctx, f);
                 for (let i = tiles.length - 1; i >= 0; i--) {
                     const tile = tiles[i];
                     if (f.t > tile.t0 + tile.delay + tile.life + tile.exitDur + 0.05) {
-                        tiles.splice(i, 1); mark(tile.zone, -1); recycle(tile);
+                        removeTile(i);
                     }
                 }
             },

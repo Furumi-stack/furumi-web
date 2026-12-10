@@ -18,7 +18,7 @@
  *   f.rand()                  deterministic RNG seeded per track
  *   f.audio.*                 see AudioTap below
  *   f.track                   { key,title,artist,release,duration,art,palette }
- *   f.playback                { position, duration, progress, playing }
+ *   f.playback                { position, duration, progress, playing, remote }
  *   f.lyrics                  { has,lines,index,line,prev,next,start,end,
  *                               progress,changed }
  */
@@ -62,11 +62,22 @@ const util = { NB, HIST, clamp, lerp, damp, smoothstep, easeOut, easeInOut, ease
 /* ------------------------------------------------------------------ */
 /* Audio tap: Web Audio analyser + feature extraction                  */
 /* ------------------------------------------------------------------ */
-const graphs = new WeakMap();      // an element can only ever feed one MediaElementSource
+function audioFrame() {
+    return {
+        live: false, rms: 0, peak: 0, level: 0, energy: 0,
+        bass: 0, lowMid: 0, mid: 0, highMid: 0, treble: 0, centroid: 0.5,
+        bands: new Float32Array(NB), peaks: new Float32Array(NB), peakAge: new Float32Array(NB),
+        spectrum: new Float32Array(256), wave: new Float32Array(256),
+        hist: new Float32Array(HIST * NB), histHead: 0, histCount: 0,
+        flux: 0, beat: 0, onset: false, pulse: 0, phase: 0, beatIndex: 0, bpm: 0, period: 0.5, confidence: 0,
+        bar: 0, swing: 0,
+    };
+}
 
 class AudioTap {
-    constructor(element) {
+    constructor(element, outputFor) {
         this.element = element;
+        this.outputFor = outputFor;
         this.analyser = null;
         this.live = false;
         this.failed = false;
@@ -84,41 +95,19 @@ class AudioTap {
         this.ref = 0.5;               // adaptive gain reference
         this.waveRef = 0.2;
         this.clock = 0;
-        const a = this.audio = {
-            live: false, rms: 0, peak: 0, level: 0, energy: 0,
-            bass: 0, lowMid: 0, mid: 0, highMid: 0, treble: 0, centroid: 0.5,
-            bands: new Float32Array(NB), peaks: new Float32Array(NB), peakAge: new Float32Array(NB),
-            spectrum: new Float32Array(256),             // 0..1 log-compressed FFT magnitude, linear frequency
-            wave: new Float32Array(256),                 // auto-scaled, triggered oscilloscope window
-            hist: new Float32Array(HIST * NB), histHead: 0,
-            flux: 0, beat: 0, onset: false, pulse: 0, phase: 0, beatIndex: 0, bpm: 0, period: 0.5, confidence: 0,
-            bar: 0, swing: 0,
-        };
+        this.sampleSlot = -1; this.lastSampleAt = 0;
+        this.audio = audioFrame();
         this.phase = 0;
         this.period = 0.5;
     }
 
     /* Must run inside a user gesture on iOS so the context may start. */
     start() {
+        if (!this.element || !this.outputFor) return false;
         if (this.analyser || this.failed) { this.resume(); return this.live; }
-        // Routing an element through a suspended context would silence it: only build the graph
-        // from a user gesture (or when it already exists); otherwise stay synthetic until arm().
-        if (!graphs.has(this.element) && navigator.userActivation && !navigator.userActivation.isActive) return false;
         try {
-            let graph = graphs.get(this.element);
-            if (!graph) {
-                const AC = window.AudioContext || window.webkitAudioContext;
-                if (!AC) throw new Error('no web audio');
-                const ctx = new AC({ latencyHint: 'playback' });
-                const source = ctx.createMediaElementSource(this.element);
-                source.connect(ctx.destination);
-                graph = { ctx, source };
-                graphs.set(this.element, graph);
-                // Never leave playback silenced by an interrupted/suspended context.
-                ctx.addEventListener('statechange', () => {
-                    if (ctx.state !== 'running' && !this.element.paused) ctx.resume().catch(() => {});
-                });
-            }
+            const graph = this.outputFor(this.element);
+            if (!graph) return false;
             this.graph = graph;
             const analyser = graph.ctx.createAnalyser();
             analyser.fftSize = 2048;
@@ -127,6 +116,7 @@ class AudioTap {
             analyser.maxDecibels = -18;
             graph.source.connect(analyser);
             this.analyser = analyser;
+            this.sampleSlot = -1;
             this.edges = null;
             this.live = true;
             this.resume();
@@ -153,16 +143,23 @@ class AudioTap {
         this.edgeRate = rate;
     }
 
-    update(dt, playing, now) {
+    update(dt, playing) {
         const a = this.audio;
         this.clock += dt;
-        if (this.live && this.analyser) this.analyse(dt, playing); else this.synthesize(dt, playing);
+        const slot = Math.floor(this.clock * 30 + 1e-6), sampled = slot !== this.sampleSlot;
+        if (sampled) {
+            const elapsed = this.clock - this.lastSampleAt;
+            this.sampleSlot = slot; this.lastSampleAt = this.clock;
+            if (this.live && this.analyser) this.analyse(elapsed, playing); else this.synthesize(elapsed, playing);
+        }
         a.live = this.live;
         this.smooth(dt);
-        this.track(dt, now);
-        // Spectrogram ring: one band-frame per tick, newest at histHead.
-        a.histHead = (a.histHead + 1) % HIST;
-        a.hist.set(a.bands, a.histHead * NB);
+        this.track(dt, sampled);
+        if (sampled) {
+            a.histHead = (a.histHead + 1) % HIST;
+            a.hist.set(a.bands, a.histHead * NB);
+            a.histCount++;
+        }
         return a;
     }
 
@@ -224,10 +221,11 @@ class AudioTap {
 
     smooth(dt) {
         const a = this.audio, raw = this.rawBands, bands = a.bands, peaks = a.peaks, age = a.peakAge;
+        const attack = 1 - Math.exp(-38 * dt), release = 1 - Math.exp(-7.5 * dt);
         let bass = 0, lowMid = 0, mid = 0, highMid = 0, treble = 0, total = 0, weighted = 0;
         for (let i = 0; i < NB; i++) {
             const target = raw[i], current = bands[i];
-            const value = target > current ? damp(current, target, 38, dt) : damp(current, target, 7.5, dt);
+            const value = lerp(current, target, target > current ? attack : release);
             bands[i] = value;
             if (value >= peaks[i]) { peaks[i] = value; age[i] = 0; }
             else { age[i] += dt; if (age[i] > 0.35) peaks[i] = Math.max(value, peaks[i] - dt * 0.9); }
@@ -241,7 +239,7 @@ class AudioTap {
     }
 
     /* Onset detection (adaptive spectral flux), tempo estimate and beat-phase tracker. */
-    track(dt, now) {
+    detectOnset() {
         const a = this.audio, ring = this.fluxRing;
         ring[this.fluxAt] = this.flux; this.fluxAt = (this.fluxAt + 1) % ring.length;
         let mean = 0; for (let i = 0; i < ring.length; i++) mean += ring[i];
@@ -249,7 +247,6 @@ class AudioTap {
         let variance = 0; for (let i = 0; i < ring.length; i++) { const d = ring[i] - mean; variance += d * d; }
         const threshold = mean + 1.35 * Math.sqrt(variance / ring.length) + 0.15;
         a.flux = this.flux;
-        a.onset = false;
         if (this.flux > threshold && this.clock - this.lastOnset > 0.17 && a.energy > 0.04) {
             a.onset = true;
             this.lastOnset = this.clock;
@@ -259,6 +256,12 @@ class AudioTap {
             const error = this.phase - Math.round(this.phase);
             if (a.confidence > 0.12) this.phase -= error * 0.16;
         }
+    }
+
+    track(dt, sampled) {
+        const a = this.audio;
+        a.onset = false;
+        if (sampled) this.detectOnset();
         a.beat = Math.max(0, a.beat - dt * 3.2);
         if (this.clock - this.lastEstimate > 0.4) { this.lastEstimate = this.clock; this.estimateTempo(); }
         const before = Math.floor(this.phase);
@@ -353,7 +356,7 @@ function createFrame() {
         stage: { top: 0, bottom: 0, menu: null },
         audio: null,
         track: { key: '', title: '', artist: '', release: '', duration: 0, art: null, palette: { hue: 200, hue2: 340, sat: .7, light: .5, dark: false } },
-        playback: { position: 0, duration: 0, progress: 0, playing: false },
+        playback: { position: 0, duration: 0, progress: 0, playing: false, remote: false },
         lyrics: { has: false, lines: null, index: -1, line: null, prev: null, next: null, start: 0, end: 0, progress: 0, changed: false },
     };
 }
@@ -365,11 +368,13 @@ function lineIndex(lines, ms) {
 }
 
 class Runner {
-    constructor(canvas, element, source, controls = {}) {
+    constructor(canvas, element, source, controls = {}, outputFor) {
         this.canvas = canvas;
+        this.doc = canvas.ownerDocument;
+        this.host = this.doc.defaultView;
         this.controls = controls;
         this.source = source;
-        this.tap = new AudioTap(element);
+        this.tap = new AudioTap(element, outputFor);
         this.f = createFrame();
         this.f.audio = this.tap.audio;
         this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
@@ -377,13 +382,13 @@ class Runner {
         this.raf = 0; this.last = 0; this.running = false;
         this.pos = 0; this.lyricsRef = null; this.trackKey = null; this.ema = 1 / 60; this.slow = 0; this.fast = 0;
         this.cap = 1; this.cssW = 0; this.cssH = 0; this.pendingResize = true;
-        this.reducedQuery = matchMedia('(prefers-reduced-motion: reduce)');
-        this.f.debug = /[?&]vizdebug/.test(location.search) || localStorage.getItem('furumi.viz.debug') === '1';
-        this.resizeObserver = new ResizeObserver(() => { this.pendingResize = true; });
+        this.reducedQuery = this.host.matchMedia('(prefers-reduced-motion: reduce)');
+        this.f.debug = /[?&]vizdebug/.test(this.host.location.search) || localStorage.getItem('furumi.viz.debug') === '1';
+        this.resizeObserver = new this.host.ResizeObserver(() => { this.pendingResize = true; });
         this.resizeObserver.observe(canvas);
         for (const control of Object.values(controls)) if (control) this.resizeObserver.observe(control);
-        this.onVisibility = () => { if (document.hidden) this.halt(); else if (this.wanted) this.begin(); };
-        document.addEventListener('visibilitychange', this.onVisibility);
+        this.onVisibility = () => { if (this.doc.hidden) this.halt(); else if (this.wanted) this.begin(); };
+        this.doc.addEventListener('visibilitychange', this.onVisibility);
         this.loop = this.loop.bind(this);
         this.hud = null;
     }
@@ -396,29 +401,36 @@ class Runner {
         this.pendingResize = true; this.sizeNow(true);
         this.trackKey = null;                       // re-announce the track to the new scene
     }
-    arm() { if (!this.tap.live && !this.tap.failed) this.tap.start(); else this.tap.resume(); }
+    arm() { if (!this.source()?.remote) this.tap.start(); }
     start(id) {
-        this.tap.start();
+        this.arm();
         this.setScene(id);
         this.wanted = true;
         this.begin();
     }
-    begin() { if (this.running || document.hidden) return; this.running = true; this.last = performance.now(); this.raf = requestAnimationFrame(this.loop); }
-    halt() { this.running = false; cancelAnimationFrame(this.raf); }
+    begin() { if (this.running || this.doc.hidden) return; this.running = true; this.last = this.host.performance.now(); this.raf = this.host.requestAnimationFrame(this.loop); }
+    halt() { this.running = false; this.host.cancelAnimationFrame(this.raf); }
     stop() { this.wanted = false; this.halt(); this.tap.stop(); }
     destroy() {
         this.stop();
         this.scene?.dispose?.(); this.scene = null;
         this.resizeObserver.disconnect();
-        document.removeEventListener('visibilitychange', this.onVisibility);
+        this.doc.removeEventListener('visibilitychange', this.onVisibility);
+        this.cancelCover();
+    }
+
+    cancelCover() {
+        if (!this.coverRequest) return;
+        this.coverRequest.onload = this.coverRequest.onerror = null;
+        this.coverRequest.removeAttribute('src'); this.coverRequest = null;
     }
 
     sizeNow(force) {
         const f = this.f, rect = this.canvas.getBoundingClientRect();
         const w = Math.max(1, Math.round(rect.width)), h = Math.max(1, Math.round(rect.height));
-        const coarse = matchMedia('(pointer: coarse)').matches;
+        const coarse = this.host.matchMedia('(pointer: coarse)').matches;
         // Fill-rate is the mobile bottleneck; ease the backing store down as quality drops.
-        const dpr = Math.min(window.devicePixelRatio || 1, coarse ? 2 : 2.5) * (f.quality < 0.55 ? 0.6 : f.quality < 0.8 ? 0.8 : 1);
+        const dpr = Math.min(this.host.devicePixelRatio || 1, coarse ? 2 : 2.5) * (f.quality < 0.55 ? 0.6 : f.quality < 0.8 ? 0.8 : 1);
         const d = Math.max(1, Math.round(dpr * 4) / 4);
         const {header, footer, menu} = this.controls;
         const top = Math.min(h, (header?.offsetHeight || 0) + 10);
@@ -440,7 +452,7 @@ class Runner {
 
     loop(now) {
         if (!this.running) return;
-        this.raf = requestAnimationFrame(this.loop);
+        this.raf = this.host.requestAnimationFrame(this.loop);
         const f = this.f, minGap = f.reduced || f.quality < 0.5 ? 32 : 14.5;
         const gap = now - this.last;
         if (gap < minGap) return;                    // 60 fps cap (30 when degraded) even on 120 Hz displays
@@ -463,8 +475,11 @@ class Runner {
         const f = this.f;
         this.ema = lerp(this.ema, dt, 0.08);
         if (f.n < 20) return;
-        // Sustained slow frames lower quality; sustained headroom restores it.
-        if (this.ema > 1 / 40) { this.slow += dt; this.fast = 0; } else if (this.ema < 1 / 52) { this.fast += dt; this.slow = 0; } else { this.slow = this.fast = 0; }
+        // A deliberate 30 fps cap must not count as dropped frames or block recovery.
+        const capped = f.reduced || f.quality < 0.5;
+        if (this.ema > 1 / (capped ? 24 : 40)) { this.slow += dt; this.fast = 0; }
+        else if (this.ema < 1 / (capped ? 27 : 52)) { this.fast += dt; this.slow = 0; }
+        else { this.slow = this.fast = 0; }
         if (this.slow > 1.2) { f.quality = Math.max(0.35, f.quality - 0.15); this.slow = 0; this.pendingResize = true; }
         else if (this.fast > 6 && f.quality < 1) { f.quality = Math.min(1, f.quality + 0.1); this.fast = 0; this.pendingResize = true; }
     }
@@ -472,18 +487,36 @@ class Runner {
     gather(dt) {
         const f = this.f, s = this.source() || {};
         f.t += dt; f.dt = dt;
-        const pb = f.playback, playing = !!s.playing;
-        // Playback clock: interpolate between coarse timeupdate ticks, snap on seeks.
+        const pb = f.playback, playing = !!s.playing, remote = !!s.remote;
+        if (pb.remote !== remote) {
+            if (remote) this.tap.stop();
+            else this.tap.start();
+        }
         const reported = Number(s.position || 0);
-        if (playing) this.pos += dt;
-        const error = reported - this.pos;
-        if (Math.abs(error) > 0.45) this.pos = reported; else this.pos += error * Math.min(1, dt * 5);
+        if (remote || pb.remote || !playing) {
+            // The controller already interpolates snapshots and applies pauses and seeks.
+            this.pos = reported;
+        } else {
+            this.pos += dt;
+            const error = reported - this.pos;
+            if (Math.abs(error) > 0.45) this.pos = reported; else this.pos += error * Math.min(1, dt * 5);
+        }
+        pb.remote = remote;
         pb.position = this.pos; pb.playing = playing; pb.duration = Number(s.duration || 0);
         pb.progress = pb.duration > 0 ? clamp(this.pos / pb.duration) : 0;
-        this.tap.update(dt, playing);
+        if (remote) {
+            const a = this.decorativeAudio ||= audioFrame();
+            // Keep widget scheduling monotonic across seeks; visible motion follows the playhead.
+            a.beatIndex = Math.floor(f.t / a.period);
+            a.phase = (this.pos / a.period) % 1;
+            a.pulse = playing ? (1 + Math.cos(a.phase * 2 * Math.PI)) * 0.24 : 0;
+            a.swing = playing ? Math.sin(a.phase * 2 * Math.PI) : 0;
+            f.audio = a;
+        } else f.audio = this.tap.update(dt, playing);
 
         const track = s.track || {}, key = String(track.key || '');
         if (key !== this.trackKey) {
+            this.cancelCover();
             this.trackKey = key;
             const t = f.track;
             t.key = key; t.title = track.title || ''; t.artist = track.artist || ''; t.release = track.release || '';
@@ -491,13 +524,15 @@ class Runner {
             t.palette = derivePalette(null, key + t.title);
             f.rand = mulberry32(hash(key + '|' + t.title));
             if (track.cover) {
-                const image = new Image();
+                const image = this.coverRequest = new this.host.Image();
                 image.decoding = 'async';
                 image.onload = () => {
+                    image.onload = image.onerror = null; this.coverRequest = null;
                     if (this.trackKey !== key) return;
                     t.art = image; t.palette = derivePalette(image, key);
                     this.scene?.onTrack?.(f);
                 };
+                image.onerror = () => { image.onload = image.onerror = null; this.coverRequest = null; };
                 image.src = track.cover;
             }
             this.scene?.onTrack?.(f);
@@ -541,6 +576,6 @@ window.FurumiViz = {
     register(def) { scenes.set(def.id, def); },
     list() { return [...scenes.values()].map(({ id, name }) => ({ id, name })); },
     has(id) { return scenes.has(id); },
-    mount(canvas, element, source, controls) { return new Runner(canvas, element, source, controls); },
+    mount(canvas, element, source, controls, outputFor) { return new Runner(canvas, element, source, controls, outputFor); },
 };
 })();

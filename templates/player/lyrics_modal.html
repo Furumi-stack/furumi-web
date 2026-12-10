@@ -1,14 +1,21 @@
 <div x-data>
 <template x-if="$store.lyrics.visible">
-    <div class="lyrics-overlay" :class="{'lyrics-fullscreen':$store.lyrics.follow}" @click.self="$store.lyrics.close()">
+    <div class="lyrics-overlay" :class="{'lyrics-fullscreen':$store.lyrics.follow || $store.lyrics.immersive}" @click.self="$store.lyrics.close()"
+         @fullscreenchange.document="$store.lyrics.fullscreenChanged($el)" @webkitfullscreenchange.document="$store.lyrics.fullscreenChanged($el)">
         <section class="lyrics-dialog" role="dialog" aria-modal="true" aria-labelledby="lyrics-title" tabindex="-1"
-                 :data-view="$store.lyrics.isViz()?'viz':'lyrics'" :class="{'is-awake':$store.lyrics.awake}"
+                 :data-view="$store.lyrics.isViz()?'viz':'lyrics'" :class="{'is-awake':$store.lyrics.awake,'is-immersive':$store.lyrics.immersive}"
                  x-init="$nextTick(()=>$el.focus()); $store.lyrics.syncViz()"
-                 @keydown.escape.window.stop.prevent="$store.lyrics.close()" @keydown="$store.lyrics.trap($event,$el); $store.lyrics.wake(true)"
-                 @pointermove="$store.lyrics.wake()" @pointerdown.capture="$store.lyrics.wake(true)"
+                 @keydown.escape.window.stop.prevent="$store.lyrics.immersive?$store.lyrics.leaveFullscreen():$store.lyrics.close()"
+                 @keydown="$store.lyrics.layerKey($event,$el)"
+                 @pointermove="if(!$store.lyrics.immersive) $store.lyrics.wake()" @pointerdown.capture="if(!$store.lyrics.immersive) $store.lyrics.wake(true)"
+                 @click.capture="$store.lyrics.tapLayer($event)"
                  x-effect="$store.lyrics.tick($store.player.currentTrack,$store.player.currentTime)">
             <canvas class="lyrics-viz" aria-hidden="true"></canvas>
-            <header class="lyrics-header">
+            <div class="lyrics-viz-loading" x-cloak x-show="$store.lyrics.vizLoading" role="status">
+                <span class="loading-label" x-text="$store.lyrics.text('loadingViz')"></span>
+                <span class="skeleton-bar" aria-hidden="true"></span>
+            </div>
+            <header class="lyrics-header" x-show="!$store.lyrics.immersive || $store.lyrics.awake" :inert="$store.lyrics.immersive && !$store.lyrics.awake" x-transition.opacity.duration.140ms>
                 <div class="lyrics-heading">
                     <span class="lyrics-eyebrow"><i aria-hidden="true" :class="{live:$store.lyrics.follow}"></i><span x-text="$store.lyrics.follow?$store.lyrics.text('following'):$store.lyrics.text('preview')"></span></span>
                     <h2 id="lyrics-title" x-text="$store.lyrics.track?.title || $store.lyrics.text('lyrics')"></h2>
@@ -61,11 +68,20 @@
                     <button class="lyr-btn icon lyrics-close" type="button" @click="$store.lyrics.close()" :aria-label="$store.lyrics.text('close')" :title="$store.lyrics.text('close')">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
                     </button>
+                    <button class="lyr-btn icon lyrics-fullscreen-toggle" type="button" @click="$store.lyrics.toggleFullscreen($el.closest('.lyrics-overlay'))"
+                            :aria-label="$store.lyrics.text($store.lyrics.immersive?'exitFullscreen':'fullscreen')" :title="$store.lyrics.text($store.lyrics.immersive?'exitFullscreen':'fullscreen')">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path x-show="!$store.lyrics.immersive" d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/>
+                            <path x-show="$store.lyrics.immersive" d="M4 9h5V4m6 0v5h5M9 20v-5H4m16 0h-5v5"/>
+                        </svg>
+                    </button>
                 </div>
             </header>
+            <p class="lyrics-immersive-status" x-cloak x-show="$store.lyrics.immersive && !$store.lyrics.awake && !$store.lyrics.isViz() && $store.lyrics.status()"
+               x-text="$store.lyrics.status() ? $store.lyrics.text($store.lyrics.status()) : ''"></p>
             <div class="lyrics-scroll" x-show="$store.lyrics.follow || $store.lyrics.canCopy()" :inert="$store.lyrics.isViz()"
                  @wheel.passive="$store.lyrics.holdUntil=Date.now()+5000" @touchstart.passive="$store.lyrics.holdUntil=Date.now()+5000">
-                <div class="lyrics-lines" x-show="$store.lyrics.lines.length>0"
+                <div class="lyrics-lines" x-show="$store.lyrics.lines.length>0" :inert="$store.lyrics.immersive && !$store.lyrics.awake"
                      x-data="{ observer:null, init() { this.observer = new ResizeObserver(() => { if ($store.lyrics.alignOnOpen) $store.lyrics.scroll() }); this.observer.observe($el) }, destroy() { this.observer.disconnect() } }">
                     <template x-for="(line,index) in $store.lyrics.lines" :key="index">
                         <button class="lyrics-line" :data-lyrics-line="index" :class="{active:index===$store.lyrics.active,past:index<$store.lyrics.active}"
@@ -74,7 +90,8 @@
                 </div>
                 <pre class="lyrics-plain" x-show="!$store.lyrics.lines.length && !$store.lyrics.currentVersion()?.instrumental" x-text="$store.lyrics.plain()"></pre>
             </div>
-            <footer class="lyrics-footer" x-show="$store.lyrics.follow || $store.lyrics.versions.length">
+            <footer class="lyrics-footer" x-show="($store.lyrics.follow || $store.lyrics.versions.length) && (!$store.lyrics.immersive || $store.lyrics.awake)"
+                    :inert="$store.lyrics.immersive && !$store.lyrics.awake" x-transition.opacity.duration.140ms>
                 <div class="lyrics-versions" role="group" :aria-label="$store.lyrics.text('version')"
                      x-show="$store.lyrics.versions.length && !$store.lyrics.isViz()" @keydown.space.stop @keydown.left.stop @keydown.right.stop>
                     <template x-for="(version,index) in $store.lyrics.versions" :key="index">

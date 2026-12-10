@@ -4,7 +4,7 @@ importScripts('/offline-catalog.js');
 const CACHE = 'furumusic-player-shell-v1';
 const SETTINGS = '/__furumusic_offline__/settings';
 const SHELL = '/__furumusic_offline__/player';
-const ASSETS = ['/player.webmanifest', '/player-icon.svg'];
+const ASSETS = ['/player.webmanifest', '/player-icon.svg', '/player-viz/typeset.js'];
 const ACCOUNT = 'X-Furumusic-Player-Account';
 const ORIGIN = self.location.origin;
 const BINDINGS = '/__furumusic_offline__/client/';
@@ -65,6 +65,12 @@ function isPlayer(url) {
     if (!url) return false;
     const loc = new URL(url);
     return loc.origin === ORIGIN && loc.pathname === '/';
+}
+
+async function ensureAssets(cache) {
+    await Promise.all(ASSETS.map(async url => {
+        if (!await cache.match(url)) await cache.add(url);
+    }));
 }
 
 async function bind(id, account) {
@@ -145,9 +151,9 @@ async function configure({ account, mode }, sourceId) {
         const shell = await fetch('/', {cache:'no-store', credentials:'same-origin', redirect:'manual'});
         if (!validShell(shell, account)) throw Error('Could not verify this account');
         if (current && current.account !== account) await forget(current);
-        await cache.addAll(ASSETS);
+        await ensureAssets(cache);
         await cache.put(SHELL, shell);
-    }
+    } else if (mode === 'online') await ensureAssets(cache);
     if (current?.account !== account || current.mode !== mode) await save({ account, mode });
     await bind(sourceId, account);
     return mode;
@@ -328,7 +334,11 @@ async function handle(event) {
         await bind(event.resultingClientId, state.account);
         const copy = response.clone();
         event.waitUntil(exclusive(async () => {
-            if (await settings() === state) await (await caches.open(CACHE)).put(SHELL, copy);
+            if (await settings() === state) {
+                const cache = await caches.open(CACHE);
+                await ensureAssets(cache);
+                await cache.put(SHELL, copy);
+            }
         }));
     }
     return response;

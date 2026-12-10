@@ -1,6 +1,64 @@
 <script>
-{% include "player/viz/engine.js" %}
-</script>
-<script>
-{% include "player/viz/typeset.js" %}
+// Scene code runs in a disposable realm. Only the player's audio output survives a view change.
+window.PlayerVisualizations = (() => {
+    const scenes = [{id:'typeset', name:{en:'Typeset', ru:'Типографика'}, url:'/player-viz/typeset.js'}];
+    const outputs = new WeakMap();
+    function outputFor(element) {
+        if (!element) return null;
+        const existing = outputs.get(element);
+        if (existing) return existing;
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC || (navigator.userActivation && !navigator.userActivation.isActive)) return null;
+        let ctx;
+        try {
+            ctx = new AC({latencyHint:'playback'});
+            const source = ctx.createMediaElementSource(element);
+            source.connect(ctx.destination);
+            const output = {ctx, source};
+            outputs.set(element, output);
+            ctx.addEventListener('statechange', () => {
+                if (ctx.state !== 'running' && !element.paused) ctx.resume().catch(() => {});
+            });
+            ctx.resume().catch(() => {});
+            return output;
+        } catch { ctx?.close().catch(() => {}); return null; }
+    }
+
+    function mount(id, canvas, element, source, controls, ready, failed) {
+        const scene = scenes.find(item => item.id === id);
+        const realm = document.createElement('iframe');
+        realm.hidden = true; realm.tabIndex = -1; realm.setAttribute('aria-hidden','true');
+        realm.className = 'viz-runtime';
+        canvas.after(realm);
+        const script = realm.contentDocument.createElement('script');
+        let runner = null;
+        const session = {
+            id,
+            arm() {
+                if (runner) runner.arm();
+                else if (!source().remote) outputFor(element);
+            },
+            destroy() {
+                script.onload = script.onerror = null;
+                try { runner?.destroy(); }
+                finally { runner = null; realm.remove(); }
+            },
+        };
+        script.onload = () => {
+            try {
+                const api = realm.contentWindow.FurumiViz;
+                if (!api?.has(id)) throw Error('Missing visualization: ' + id);
+                runner = api.mount(canvas, element, source, controls, outputFor);
+                runner.start(id);
+                ready();
+            } catch (error) { failed(error); }
+        };
+        script.onerror = () => failed(Error('Could not load visualization: ' + id));
+        session.arm();
+        script.src = scene.url;
+        realm.contentDocument.head.append(script);
+        return session;
+    }
+    return {scenes, mount};
+})();
 </script>

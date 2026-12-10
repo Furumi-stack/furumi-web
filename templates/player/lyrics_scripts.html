@@ -1,6 +1,6 @@
 <script>
 document.addEventListener('alpine:init', () => {
-    let captionRequest, vizRunner = null, vizStop = 0, wakeTimer = 0, wakeAt = 0;
+    let captionRequest, vizSession = null, releaseCanvas = 0, wakeTimer = 0, wakeAt = 0;
     const vizSource = {track:{key:'',title:'',artist:'',release:'',cover:''}, position:0, duration:0, playing:false, lyrics:null};
     let vizTrack = null;
     const raw = value => (window.Alpine?.raw ? Alpine.raw(value) : value);
@@ -8,7 +8,7 @@ document.addEventListener('alpine:init', () => {
         visible:false, follow:false, track:null, versions:[], selected:0,
         lines:[], active:-1, loading:false, error:false, generation:0, copyResult:'',
         loadedKey:null, holdUntil:0, previousFocus:null, previousOverflow:'', alignOnOpen:false,
-        captionKey:'', captionLines:[], view:'lyrics', awake:false,
+        captionKey:'', captionLines:[], view:'lyrics', vizLoading:false, awake:false, immersive:false, nativeFullscreen:false,
         init() { try { this.view = localStorage.getItem('furumi.lyrics.view') || 'lyrics'; } catch { /* storage may be unavailable */ } },
         text(key) {
             const labels={lyrics:['Lyrics','Текст песни'],available:['Available · view','Есть · посмотреть'],unavailable:['Not available','Нет текста'],
@@ -18,7 +18,9 @@ document.addEventListener('alpine:init', () => {
                 copy:['Copy lyrics','Скопировать текст'],copied:['Copied','Скопировано'],copyFailed:['Could not copy lyrics','Не удалось скопировать текст'],
                 timed:['Synced','С таймкодами'],plain:['Plain text','Без таймкодов'],
                 preview:['Track lyrics','Просмотр текста'],view:['View','Вид'],visualizer:['Visualizer','Визуализация'],pause:['Pause','Пауза'],
-                resume:['Follow lyrics','Следить за текстом'],play:['Play','Играть'],previous:['Previous track','Предыдущий трек'],next:['Next track','Следующий трек']};
+                resume:['Follow lyrics','Следить за текстом'],play:['Play','Играть'],previous:['Previous track','Предыдущий трек'],next:['Next track','Следующий трек'],
+                fullscreen:['Full screen','На весь экран'],exitFullscreen:['Exit full screen','Выйти из полноэкранного режима'],
+                loadingViz:['Loading visualization…','Загрузка визуализации…']};
             return labels[key]?.[document.documentElement.lang.startsWith('ru')?1:0] || key;
         },
         key(track) {
@@ -26,30 +28,74 @@ document.addEventListener('alpine:init', () => {
             return track.content_id || track.key?.content_id || track._federationTrack?.key?.content_id || String(track.id || '');
         },
         open(track,follow=true) {
+            const alreadyVisible = this.visible;
             if (!this.visible) {
                 this.previousFocus=document.activeElement;
                 this.previousOverflow=document.body.style.overflow;
                 document.body.style.overflow='hidden';
             }
             this.visible=true; this.follow=follow; this.loadedKey=null; this.holdUntil=0;
+            if (alreadyVisible) this.syncViz();
             Alpine.store('info')?.close();
             this.load(follow?Alpine.store('player').currentTrack:track);
         },
         close() {
-            this.stopViz(true);
+            if (this.immersive) this.leaveFullscreen();
+            clearTimeout(wakeTimer); this.awake=false; this.disposeViz();
             this.visible=false; this.generation++; this.loadedKey=null;
             document.body.style.overflow=this.previousOverflow;
             this.previousFocus?.focus?.();
+        },
+        toggleFullscreen(layer) {
+            if (this.immersive) { this.leaveFullscreen(); return; }
+            this.immersive = true; this.awake = false;
+            clearTimeout(wakeTimer);
+            layer.querySelector('.lyrics-dialog').focus({preventScroll:true});
+            const enter = layer.requestFullscreen || layer.webkitRequestFullscreen;
+            // Browsers without element fullscreen still get the edge-to-edge player.
+            try { enter?.call(layer)?.catch(() => {}); } catch { /* use the viewport */ }
+        },
+        leaveFullscreen() {
+            this.immersive = false; this.awake = true; this.nativeFullscreen = false;
+            clearTimeout(wakeTimer);
+            const layer = document.fullscreenElement || document.webkitFullscreenElement;
+            if (layer?.classList.contains('lyrics-overlay')) {
+                (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch(() => {});
+            }
+            if (this.isViz()) this.wake();
+            Alpine.nextTick(() => { if (this.visible) document.querySelector('.lyrics-fullscreen-toggle')?.focus({preventScroll:true}); });
+        },
+        fullscreenChanged(layer) {
+            if ((document.fullscreenElement || document.webkitFullscreenElement) === layer) {
+                this.nativeFullscreen = true;
+                if (!this.immersive) this.leaveFullscreen();
+            } else if (this.nativeFullscreen) this.leaveFullscreen();
+        },
+        tapLayer(event) {
+            if (!this.immersive) return;
+            if (!this.awake) {
+                event.stopPropagation(); event.preventDefault();
+            }
+            this.wake(true);
+        },
+        layerKey(event, dialog) {
+            if (event.key === 'Escape') return;
+            const firstTab = event.key === 'Tab' && this.immersive && !this.awake;
+            this.wake(true);
+            if (firstTab) {
+                event.preventDefault();
+                Alpine.nextTick(() => dialog.querySelector('.lyrics-fullscreen-toggle')?.focus({preventScroll:true}));
+            } else this.trap(event, dialog);
         },
         /* ---- visualizer views ---- */
         lang() { return document.documentElement.lang.startsWith('ru') ? 'ru' : 'en'; },
         views() {
             const list = [{id:'lyrics', label:this.text('lyrics'), icon:'lyrics'}];
-            if (window.FurumiViz) for (const viz of FurumiViz.list()) list.push({id:'viz:' + viz.id, label:this.text('visualizer') + ' · ' + (viz.name[this.lang()] || viz.name.en), icon:'viz'});
+            for (const viz of PlayerVisualizations.scenes) list.push({id:'viz:' + viz.id, label:this.text('visualizer') + ' · ' + (viz.name[this.lang()] || viz.name.en), icon:'viz'});
             return list;
         },
-        canViz() { return this.follow && !!window.FurumiViz && !!window.furumiAudio && FurumiViz.list().length > 0; },
-        isViz() { return this.view.startsWith('viz:') && this.canViz() && FurumiViz.has(this.view.slice(4)); },
+        canViz() { return this.follow && PlayerVisualizations.scenes.length > 0; },
+        isViz() { return this.view.startsWith('viz:') && this.canViz() && PlayerVisualizations.scenes.some(scene => scene.id === this.view.slice(4)); },
         currentView() { const views = this.views(); return views.find(item => item.id === (this.isViz() ? this.view : 'lyrics')) || views[0]; },
         setView(id) {
             if (id === this.view) return;
@@ -59,39 +105,48 @@ document.addEventListener('alpine:init', () => {
         },
         // Runs inside the click that chose the view, so the audio graph may start on iOS.
         syncViz() {
-            clearTimeout(vizStop);
-            if (!this.visible) return;
-            if (this.isViz()) {
-                const canvas = document.querySelector('.lyrics-viz');
-                if (!canvas) return;
-                if (!vizRunner) {
-                    const dialog = canvas.closest('.lyrics-dialog');
-                    vizRunner = FurumiViz.mount(canvas, window.furumiAudio, () => this.vizSource(), {
-                        header: dialog.querySelector('.lyrics-header'),
-                        footer: dialog.querySelector('.lyrics-footer'),
-                        menu: dialog.querySelector('.lyr-menu'),
-                    });
-                }
-                vizRunner.start(this.view.slice(4));
-                this.wake(true);
-            } else if (vizRunner) {
-                const runner = vizRunner;
-                vizStop = setTimeout(() => { if (vizRunner === runner) runner.stop(); }, 180);
-            }
+            if (!this.visible || !this.isViz()) { this.disposeViz(true); return; }
+            const id = this.view.slice(4), canvas = document.querySelector('.lyrics-viz');
+            if (!canvas || vizSession?.id === id) return;
+            this.disposeViz();
+            const dialog = canvas.closest('.lyrics-dialog');
+            this.vizLoading = true;
+            vizSession = PlayerVisualizations.mount(id, canvas, window.furumiAudio, () => this.vizSource(), {
+                header: dialog.querySelector('.lyrics-header'), footer: dialog.querySelector('.lyrics-footer'),
+                menu: dialog.querySelector('.lyr-menu'),
+            }, () => { this.vizLoading = false; }, error => {
+                console.warn('Visualization unavailable', error);
+                this.setView('lyrics');
+            });
+            this.wake(true);
         },
-        stopViz(destroy) {
-            clearTimeout(vizStop); clearTimeout(wakeTimer); this.awake = false;
-            if (destroy && vizRunner) { vizRunner.destroy(); vizRunner = null; }
+        disposeViz(fade = false) {
+            clearTimeout(releaseCanvas);
+            vizSession?.destroy(); vizSession = null;
+            vizTrack = null; vizSource.lyrics = null; this.vizLoading = false;
+            const canvas = document.querySelector('.lyrics-viz');
+            if (!canvas) return;
+            const clear = () => { canvas.width = canvas.height = 1; };
+            if (fade) releaseCanvas = setTimeout(clear, 150);
+            else clear();
         },
         wake(gesture) {
-            if (!this.isViz()) return;
+            if (!this.isViz() && !this.immersive) return;
             const now = performance.now();
             if (!this.awake) this.awake = true;
-            if (gesture) vizRunner?.arm();
+            if (gesture && this.isViz()) vizSession?.arm();
             if (now - wakeAt < 400 && !gesture) return;
             wakeAt = now;
             clearTimeout(wakeTimer);
-            wakeTimer = setTimeout(() => { this.awake = false; }, 3400);
+            const hide = () => {
+                const dialog = document.querySelector('.lyrics-dialog');
+                if (this.immersive && dialog?.querySelector('[aria-expanded="true"],button:focus-visible')) {
+                    wakeTimer = setTimeout(hide, 3400); return;
+                }
+                if (this.immersive && dialog?.contains(document.activeElement)) dialog.focus({preventScroll:true});
+                this.awake = false;
+            };
+            wakeTimer = setTimeout(hide, 3400);
         },
         vizSource() {
             const player = raw(Alpine.store('player')), audio = window.furumiAudio, track = player.currentTrack;
@@ -104,9 +159,16 @@ document.addEventListener('alpine:init', () => {
                 t.release = track?.release_title || track?.release?.title || track?.album || '';
                 t.cover = track?.cover_url || '';
             }
-            vizSource.position = audio.currentTime || 0;
-            vizSource.duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : Number(track?.duration_seconds || 0);
-            vizSource.playing = !audio.paused && !audio.ended;
+            vizSource.remote = player._isRemoteController();
+            if (vizSource.remote) {
+                vizSource.position = player._remotePosition();
+                vizSource.duration = Number(player.duration || track?.duration_seconds || 0);
+                vizSource.playing = player.isPlaying;
+            } else {
+                vizSource.position = audio?.currentTime || 0;
+                vizSource.duration = Number.isFinite(audio?.duration) && audio.duration > 0 ? audio.duration : Number(track?.duration_seconds || 0);
+                vizSource.playing = !!audio && !audio.paused && !audio.ended;
+            }
             vizSource.lyrics = this.lines.length && this.sameTrack(track) ? raw(this.lines) : null;
             return vizSource;
         },

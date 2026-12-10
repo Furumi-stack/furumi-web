@@ -100,6 +100,7 @@ const catalog = fs.readFileSync(path.join(player, 'offline-catalog.js'), 'utf8')
         const other = await page.context().newPage();
         await other.goto(base+'/#artists');
         assert.equal(await other.evaluate(() => document.documentElement.dataset.offlineMode),'manual');
+        assert.equal(await other.evaluate(() => fetch('/player-viz/typeset.js').then(r=>r.status)),200,'visualizer bundle is available offline');
         assert.equal(await other.evaluate(() => fetch('/api/player/me').then(r=>r.json()).then(p=>p.name)), 'Saved');
         for (const path of ['artists/events?name=Band', 'search/events?q=Band']) {
             const status = await page.evaluate(async path => {

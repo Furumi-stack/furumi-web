@@ -954,7 +954,7 @@ document.addEventListener('alpine:init', () => {
 
             audio.addEventListener('timeupdate', () => {
                 // Loading or losing an HTTP source can report a zero position before cache recovery.
-                if (pendingMedia || audio.error || !audio.readyState) return;
+                if (pendingMedia || audio.error || !audio.readyState || this._isRemoteController()) return;
                 this.currentTime = audio.currentTime;
                 this.duration = audio.duration || 0;
                 this.progress = this.duration > 0 ? (this.currentTime / this.duration) * 100 : 0;
@@ -964,7 +964,7 @@ document.addEventListener('alpine:init', () => {
             });
 
             audio.addEventListener('ended', () => {
-                if (pendingMedia || !audio.ended || (playerOffline() && this._offlinePlaybackHeld)) return;
+                if (pendingMedia || !audio.ended || this._isRemoteController() || (playerOffline() && this._offlinePlaybackHeld)) return;
                 audibleTrackId = null;
                 if (this.currentTrack?.podcast) {
                     this.isPlaying = false;
@@ -982,7 +982,7 @@ document.addEventListener('alpine:init', () => {
             });
 
             audio.addEventListener('playing', () => {
-                if (pendingMedia || audio.paused || (playerOffline() && this._offlinePlaybackHeld)) return;
+                if (pendingMedia || audio.paused || this._isRemoteController() || (playerOffline() && this._offlinePlaybackHeld)) return;
                 audibleTrackId = this._localSourceTrackId;
                 if (!this._cachePlayCounted && Alpine.store('offline')?.enabled) {
                     this._cachePlayCounted = true;
@@ -990,14 +990,14 @@ document.addEventListener('alpine:init', () => {
                 }
             });
             audio.addEventListener('play', () => {
-                if (pendingMedia || audio.paused || (playerOffline() && this._offlinePlaybackHeld)) return;
+                if (pendingMedia || audio.paused || this._isRemoteController() || (playerOffline() && this._offlinePlaybackHeld)) return;
                 this.isPlaying = true;
                 if (!this._playbackStartedAt) this._playbackStartedAt = Math.floor(Date.now() / 1000);
                 this._lastAudioTime = audio.currentTime || 0;
                 this._sendNowPlaying();
             });
             audio.addEventListener('pause', () => {
-                if (pendingMedia || !audio.paused) return;
+                if (pendingMedia || !audio.paused || this._isRemoteController()) return;
                 if (this.currentTrack?.podcast) Alpine.store('podcasts')?.checkpoint(this, !!this.currentTrack.podcast_completed);
                 this._trackListenedDelta();
                 this.isPlaying = false;
@@ -1005,7 +1005,7 @@ document.addEventListener('alpine:init', () => {
             });
 
             audio.addEventListener('loadedmetadata', () => {
-                this.duration = audio.duration || 0;
+                if (!this._isRemoteController()) this.duration = audio.duration || 0;
             });
             audio.addEventListener('error', () => {
                 const offline = Alpine.store('offline'), track = this.currentTrack;
@@ -1187,12 +1187,12 @@ document.addEventListener('alpine:init', () => {
             audio.addEventListener('loadedmetadata', this._pendingSeek, {once:true});
         },
 
-        _pauseLocal() {
+        _pauseLocal({preservePlaybackState = false} = {}) {
             audibleTrackId = null;
             if (pendingMedia) pendingMedia.paused = true;
             if (playerOffline()) this._offlinePlaybackHeld = true;
             audio.pause();
-            this.isPlaying = false;
+            if (!preservePlaybackState) this.isPlaying = false;
         },
 
         prepareForOffline() {
@@ -1464,6 +1464,10 @@ document.addEventListener('alpine:init', () => {
             return !!Alpine.store('devices')?.shouldPlayJamLocally();
         },
 
+        _isRemoteController() {
+            return !this._isLocalPlaybackDevice() && !this._shouldMirrorRemoteLocally();
+        },
+
         _sendRemote(command, payload = {}) {
             const devices = Alpine.store('devices');
             if (!devices) return false;
@@ -1593,16 +1597,18 @@ document.addEventListener('alpine:init', () => {
             this._updateMediaSession();
         },
 
+        _remotePosition() {
+            const at = this._remoteStateReceivedAt;
+            const elapsed = this.isPlaying && at ? Math.max(0, Date.now() - at) / 1000 : 0;
+            const position = Math.max(0, (at ? this._remoteStateBaseTime : this.currentTime) + elapsed);
+            const duration = this.duration || this.currentTrack?.duration_seconds;
+            return duration > 0 ? Math.min(position, duration) : position;
+        },
+
         _tickRemoteProgress(force = false) {
-            if (this._isLocalPlaybackDevice() || this._shouldMirrorRemoteLocally() || !this.currentTrack) return;
-            if (!force && !this.isPlaying) return;
-            let nextTime = Number(this._remoteStateBaseTime || 0);
-            if (this.isPlaying && this._remoteStateReceivedAt > 0) {
-                nextTime += (Date.now() - this._remoteStateReceivedAt) / 1000;
-            }
-            const duration = Number(this.duration || this.currentTrack?.duration_seconds || 0);
-            if (duration > 0) nextTime = Math.min(nextTime, duration);
-            this.currentTime = Math.max(0, nextTime);
+            if (!this.currentTrack || !this._isRemoteController() || (!force && !this.isPlaying)) return;
+            const duration = Number(this.duration || this.currentTrack.duration_seconds || 0);
+            this.currentTime = this._remotePosition();
             this.progress = duration > 0 ? (this.currentTime / duration) * 100 : 0;
         },
 
@@ -2056,7 +2062,7 @@ document.addEventListener('alpine:init', () => {
                 this._setJamLocalPlayback(false, { pauseLocal: true });
             }
             if (!this.isActive() && !this.shouldPlayJamLocally()) {
-                Alpine.store('player')?._pauseLocal();
+                Alpine.store('player')?._pauseLocal({preservePlaybackState:true});
             }
             this._maybeShowRemoteHint();
         },
@@ -2171,7 +2177,7 @@ document.addEventListener('alpine:init', () => {
             const wasEnabled = this.jamLocalPlayback;
             this.jamLocalPlayback = next;
             if (wasEnabled && !next && options.pauseLocal) {
-                Alpine.store('player')?._pauseLocal();
+                Alpine.store('player')?._pauseLocal({preservePlaybackState:!this.isActive()});
             }
         },
 

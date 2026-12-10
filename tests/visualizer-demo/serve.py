@@ -156,6 +156,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = self.path.split('?')[0]
+        if path == '/player-viz/typeset.js':
+            with open(os.path.join(ROOT, 'target', 'player-typeset.js'), 'rb') as asset:
+                return self.send(200, asset.read(), 'text/javascript; charset=utf-8')
         if path == '/':
             fixture = os.path.join(ROOT, 'target', 'podcast-player-fixture.html')
             if not os.path.exists(fixture):

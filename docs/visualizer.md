@@ -6,6 +6,10 @@ The fullscreen lyrics window has a view switcher (top right): **Lyrics** and one
 visualization. Choosing a visualization crossfades the whole window into a canvas; header and footer
 stay as near-transparent controls and wake on pointer movement, touch or keyboard.
 
+The full-screen button hides the controls in either view. Tap to reveal them, then use the same
+button to exit. Escape also returns to the player. Browsers without element fullscreen use the
+available viewport.
+
 ## Boundary
 
 The platform owns everything that is the same for every visualization; a visualization owns what it
@@ -38,9 +42,12 @@ FurumiViz.register({
 });
 ```
 
-Add the file under `templates/player/viz/` and include it in `templates/player/viz_scripts.html`. The
-switcher lists every registered scene automatically. Adding one means a rebuild; there is no scripting
-sandbox, Rhai or WASM.
+Add the scene under `templates/player/viz/`, serve its script together with the engine as a same-origin
+asset, and add its id, translated names and URL to the catalog in `templates/player/viz_scripts.html`.
+Include the asset in the offline worker's player assets. The switcher reads only the catalog.
+Selecting a scene loads its bundle in a fresh iframe and draws onto the host canvas. Changing scenes,
+returning to lyrics or closing the dialog disconnects the analyser, cancels the frame loop and
+disposes the iframe. The player owns the media element's audio output across these transitions.
 
 ## Frame input
 
@@ -50,17 +57,23 @@ All values are normalised 0..1 unless noted. The object is reused every frame.
 - `f.stage.top` and `f.stage.bottom` bound the space between player controls in canvas CSS pixels.
   When the view menu is open, `f.stage.menu` gives its rectangle as `{x, y, w, h}`.
 - `f.audio.bands[31]` (40 Hz–16 kHz, log), `peaks[31]`, `spectrum[256]` (linear FFT), `wave[256]`
-  (auto-scaled, zero-crossing triggered), `hist` ring (`HIST` × 31, newest at `histHead`)
+  (auto-scaled, zero-crossing triggered), `hist` ring (`HIST` × 31, newest at `histHead`).
+  Analysis and history update at up to 30 Hz. `histCount` advances on each sample, while band smoothing,
+  beat phase and animation follow the render cadence.
 - `f.audio.bass lowMid mid highMid treble energy level rms peak centroid flux`
 - `f.audio.beat` (decaying onset pulse), `pulse` (phase-locked, smooth), `phase`, `beatIndex`, `bar`,
   `swing`, `bpm` (0 until confident), `period`, `confidence`, `onset`, `live`
 - `f.track` `{ key, title, artist, release, duration, art, palette }`
-- `f.playback` `{ position, duration, progress, playing }`
+- `f.playback` `{ position, duration, progress, playing, remote }`. On a controller, position comes from
+  the active device's playback snapshot and advances locally between updates. A jam playing audio on
+  this device uses its own media clock and analyser.
 - `f.lyrics` `{ has, lines, index, line, prev, next, start, end, progress, changed }` — `end` is the next
   line's start, so a scene can schedule exits before the line changes.
 
-When no analyser is available (denied, not yet started, still waiting for a gesture) the same fields are
-driven by a synthetic signal (`f.audio.live === false`), so scenes never need a separate code path.
+Local playback uses a synthetic signal while the analyser is unavailable. In controller mode
+(`f.playback.remote`), the platform skips audio analysis and provides a decorative pulse. Typeset
+keeps timed lyrics, artwork, metadata, progress and an animated sun. It omits the spectrum,
+oscilloscope and spectrogram, including the spectrum along the bottom edge.
 
 ## Audio and iOS
 
