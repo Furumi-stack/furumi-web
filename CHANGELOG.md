@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.17.0 — 2026-12-10
 
 - Content-bound lyrics with alternative plain/LRC versions, an optional Frid
   protocol and HTTP APIs that leave existing audio/catalog clients compatible.
