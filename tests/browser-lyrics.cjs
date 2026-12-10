@@ -2,21 +2,20 @@
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const fs=require('node:fs'),assert=require('node:assert/strict');
 const html=fs.readFileSync('target/podcast-player-fixture.html','utf8');
-const alpine=fs.readFileSync('target/podcast-alpine.min.js','utf8');
 const track={id:1,title:'A song with synchronized lyrics',artists:[{id:1,name:'Example artist'}],duration_seconds:120,has_lyrics:true,release_title:'Album'};
 const text=Array.from({length:24},(_,i)=>`[00:${String(i*2).padStart(2,'0')}.00] ${i===3?'<img src=x onerror=alert(1)>':`Line ${i+1} of the song`}`).join('\n');
 (async()=>{
  const browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})});
  try {
   for(const viewport of [{width:1440,height:1000},{width:390,height:844}]){
-   const page=await browser.newPage({viewport,reducedMotion:'reduce'}),errors=[];
+   const touch=viewport.width<700;
+   const page=await browser.newPage({viewport,hasTouch:touch,reducedMotion:'reduce'}),errors=[];
    page.on('pageerror',e=>errors.push(e.message));
    let holdLyrics=false,releaseLyrics;
    const waiting=new Promise(resolve=>{releaseLyrics=resolve;});
    await page.route('**/*',async route=>{
     const u=new URL(route.request().url());
     if(u.hostname==='lyrics-ui.test'&&u.pathname==='/') return route.fulfill({contentType:'text/html',body:html});
-    if(u.hostname==='cdn.jsdelivr.net'&&u.pathname.includes('alpine'))return route.fulfill({contentType:'application/javascript',body:alpine});
     if(u.pathname==='/api/player/lyrics/1'){
      if(holdLyrics)await waiting;
      const alternatives=holdLyrics?Array.from({length:8},(_,i)=>({id:'translation-'+i,label:'Alternative translation '+(i+1),plain_text:'Full text '+i,source:'manual'})):[];
@@ -50,6 +49,26 @@ const text=Array.from({length:24},(_,i)=>`[00:${String(i*2).padStart(2,'0')}.00]
    const bounds=await page.locator('.lyrics-dialog').boundingBox();
    assert.equal(Math.round(bounds.width),viewport.width);assert.equal(Math.round(bounds.height),viewport.height);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+   const dialog=page.locator('.lyrics-dialog');
+   const viewButton=dialog.getByRole('button',{name:/^View:/});
+   const activate=button=>touch?button.tap():button.click();
+   for(const [name,view] of [['Visualizer · Typeset','viz'],['Lyrics','lyrics']]){
+    await activate(viewButton);
+    await activate(dialog.getByRole('option',{name,exact:true}));
+    await dialog.locator('[role=listbox]').waitFor({state:'hidden'});
+    assert.equal(await dialog.getAttribute('data-view'),view);
+    assert.equal(await viewButton.getAttribute('aria-label'),'View: '+name);
+   }
+   await viewButton.focus();
+   await page.keyboard.press('ArrowDown');
+   await page.waitForFunction(()=>document.activeElement?.matches('.lyr-option[aria-selected="true"]'));
+   await page.keyboard.press('ArrowDown');
+   await page.keyboard.press('Enter');
+   await dialog.locator('[role=listbox]').waitFor({state:'hidden'});
+   assert.equal(await dialog.getAttribute('data-view'),'viz');
+   assert.ok(await viewButton.evaluate(el=>el===document.activeElement));
+   await activate(viewButton);
+   await activate(dialog.getByRole('option',{name:'Lyrics',exact:true}));
    await page.getByRole('button',{name:'Plain translation',exact:true}).click();
    await page.waitForFunction(()=>document.querySelector('.lyrics-plain')?.textContent==='A plain text translation');
    await page.evaluate(()=>{Alpine.store('player').currentTrack={id:2,title:'No lyrics',artists:[]};Alpine.store('player').currentTime=0;});

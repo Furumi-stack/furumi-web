@@ -5,7 +5,7 @@ const source=fs.readFileSync(`${__dirname}/../templates/player/lyrics_scripts.ht
 function setup(fetchImpl=async()=>({ok:true,json:async()=>({versions:[]})})) {
     const stores={player:{currentTrack:{id:1,title:'One'},currentTime:0,seek(time){this.currentTime=time;}},info:{close(){}}};
     const document={documentElement:{lang:'en'},body:{style:{overflow:''}},activeElement:{focus(){}},addEventListener(_,fn){fn();},querySelector(){return null;}};
-    vm.runInNewContext(source,{document,Alpine:{store(name,value){if(value)stores[name]=value;return stores[name];}},GUEST:false,SHARE_TOKEN:'',fetch:fetchImpl,AbortController,Date,requestAnimationFrame:fn=>fn(),window:{matchMedia:()=>({matches:true})}});
+    vm.runInNewContext(source,{document,Alpine:{store(name,value){if(value)stores[name]=value;return stores[name];}},GUEST:false,SHARE_TOKEN:'',fetch:fetchImpl,AbortController,Date,setTimeout,clearTimeout,requestAnimationFrame:fn=>fn(),window:{matchMedia:()=>({matches:true})}});
     return {store:stores.lyrics,stores,document};
 }
 const plain={id:'plain',label:'Plain',plain_text:'Plain words',synced_lrc:null};
