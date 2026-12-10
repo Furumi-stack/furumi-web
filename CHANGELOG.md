@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.17.1 — 2026-12-10
+
+- Typeset shows album art more often and keeps one instance of each widget on screen.
+  Widgets stay clear of playback controls and the view menu as the window resizes or the phone rotates.
+- Lyric cards that used a monospaced font now use proportional italic lettering on a translucent background.
+
 ## v0.17.0 — 2026-12-10
 
 - Content-bound lyrics with alternative plain/LRC versions, an optional Frid

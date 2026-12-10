@@ -15,7 +15,7 @@ const TAU = Math.PI * 2;
 const LOOKS = [
     { id: 'impact',  family: 'Impact,"Haettenschweiler","Arial Narrow Bold","Helvetica Neue",sans-serif', weight: 400, upper: true,  track: 0,    lh: 1.0,  fill: 'solid',   enter: ['slide', 'zoom', 'drop'],  exit: ['slideOff', 'blast'] },
     { id: 'didone', latin: true,  family: '"Didot","Bodoni 72","Playfair Display","Times New Roman",serif',             weight: 700, italic: true,  track: 0,    lh: 1.08, fill: 'grad',    enter: ['wipe', 'rise', 'slide'],  exit: ['fade', 'wipeOut'] },
-    { id: 'mono',    family: '"SF Mono",Menlo,Consolas,"Courier New",monospace',                            weight: 700, track: 0,    lh: 1.18, fill: 'block',   enter: ['type', 'wipe'],           exit: ['collapse', 'slideOff'] },
+    { id: 'poster',  family: '"Avenir Next Condensed","Bahnschrift SemiCondensed","Trebuchet MS",system-ui,sans-serif', weight: 650, italic: true, track: 0, lh: 1.08, fill: 'glass', enter: ['rise', 'wipe'], exit: ['fade', 'slideOff'] },
     { id: 'rounded', family: '"Avenir Next Rounded","Nunito","Trebuchet MS","Verdana",sans-serif', weight: 900, track: 0, lh: 1.05, fill: 'solid', enter: ['drop', 'spin', 'zoom'], exit: ['fall', 'fade'] },
     { id: 'script', latin: true,  family: '"Snell Roundhand","Bradley Hand","Segoe Script","Comic Sans MS",cursive',     weight: 700, track: 0,    lh: 1.15, fill: 'solid',   enter: ['wipe', 'rise'],           exit: ['fade', 'slideOff'] },
     { id: 'wide',    family: '"Helvetica Neue",Arial,system-ui,sans-serif',                                 weight: 200, upper: true,  track: 0.2,  lh: 1.3,  fill: 'solid',   enter: ['rise', 'type'],           exit: ['fade', 'wipeOut'] },
@@ -52,10 +52,10 @@ FurumiViz.register({
         spectro.image = spectro.ctx.createImageData(HIST, NB);
         spectro.view = new Uint32Array(spectro.image.data.buffer);
         const sprites = new Float32Array(64 * 4);
-        let seededRand = null;
-        let W = 0, H = 0, cols = 24, rows = 14, cell = 60, grid = new Int16Array(1);
+        let W = 0, H = 0, top = 0, bottom = 0, cols = 24, rows = 14, cell = 60, rowHeight = 60, grid = new Int16Array(1);
         let lookBag = [], ambientBag = [], lastLook = -1;
-        let lastIndex = -2, nextAmbientBeat = 0, lastBeatIndex = -1, lastRing = -9, bootAt = -1;
+        let lastIndex = -2, nextAmbientBeat = 0, lastBeatIndex = -1, lastRing = -9;
+        let trackKey = null, nextCoverAt = 0;
         let hue = 200, hue2 = 340, bgCss = '#07090c', bgKey = -1, paletteKey = '';
         let bootLeft = 4;
 
@@ -112,16 +112,39 @@ FurumiViz.register({
         }
 
         /* ---------------- occupancy grid ---------------- */
-        function relayout(w, h) {
-            W = w; H = h;
+        function relayout(w, h, f) {
+            if (w === W && h === H && top === f.stage.top && bottom === f.stage.bottom) return;
+            const oldCols = cols, oldRows = rows, rotated = (w < h) !== (W < H);
+            W = w; H = h; top = f.stage.top; bottom = f.stage.bottom;
             cols = w > h * 1.1 ? 24 : w > h * 0.8 ? 16 : 10;
-            cell = w / cols; rows = Math.max(4, Math.ceil(h / cell));
+            cell = w / cols; rows = Math.max(1, Math.round((bottom - top) / cell));
+            rowHeight = (bottom - top) / rows;
             grid = new Int16Array(cols * rows);
-            for (const tile of tiles) if (tile.alive) mark(tile.zone, 1);
+            for (let i = tiles.length - 1; i >= 0; i--) {
+                const tile = tiles[i], zone = tile.zone;
+                zone.cw = clamp(Math.round(zone.cw * cols / oldCols), 1, cols);
+                zone.ch = clamp(Math.round(zone.ch * rows / oldRows), 1, rows);
+                if (rotated && (tile.kind === 'art' || tile.kind === 'ring')) {
+                    Object.assign(zone, squareSpan(tile.kind, tile.seed));
+                }
+                zone.cx = Math.min(cols - zone.cw, Math.round(zone.cx * cols / oldCols));
+                zone.cy = Math.min(rows - zone.ch, Math.round(zone.cy * rows / oldRows));
+                positionTile(tile);
+                if (tile.kind === 'text' && !setText(tile, tile.text, tile.look)) {
+                    recycle(tiles.splice(i, 1)[0]);
+                } else mark(zone, 1);
+            }
         }
         function mark(zone, delta) {
             if (!zone) return;
             for (let y = zone.cy; y < Math.min(rows, zone.cy + zone.ch); y++) for (let x = zone.cx; x < Math.min(cols, zone.cx + zone.cw); x++) grid[y * cols + x] += delta;
+        }
+        function squareSpan(kind, variation) {
+            const portrait = W < H;
+            const fraction = kind === 'art' ? (portrait ? 0.45 : 0.2) * (0.8 + variation * 0.5)
+                : (portrait ? 0.34 : 0.17) + variation * 0.12;
+            const cw = Math.max(1, Math.min(Math.round(cols * fraction), Math.floor((bottom - top) * 0.7 / cell)));
+            return {cw, ch: clamp(Math.ceil(cw * cell / (rowHeight || 1)), 1, rows)};
         }
         /* Random free-ish placement: best of several probes, early exit on a clear spot. */
         function place(f, cw, ch, tries = 14) {
@@ -138,15 +161,22 @@ FurumiViz.register({
         }
 
         /* ---------------- tile management ---------------- */
+        function positionTile(tile) {
+            const zone = tile.zone;
+            tile.x = zone.cx * cell; tile.y = top + zone.cy * rowHeight;
+            tile.w = zone.cw * cell; tile.h = zone.ch * rowHeight;
+            if (tile.kind === 'art' || tile.kind === 'ring') tile.w = tile.h = Math.min(tile.w, tile.h);
+            tile.cx = tile.x + tile.w / 2; tile.cy = tile.y + tile.h / 2;
+        }
         function newTile(f, kind, zone, life, delay) {
             const tile = pool.pop() || {};
-            tile.kind = kind; tile.alive = true; tile.zone = zone; mark(zone, 1);
-            tile.x = zone.cx * cell; tile.y = zone.cy * cell; tile.w = zone.cw * cell; tile.h = zone.ch * cell;
+            tile.kind = kind; tile.zone = zone; tile.widget = null; tile.text = ''; tile.marqueeSize = 0;
+            tile.alignX = f.rand(); tile.alignY = f.rand();
+            positionTile(tile);
             tile.t0 = f.t; tile.delay = delay || 0; tile.life = life; tile.exitDur = 0.45; tile.enterDur = 0.6;
             tile.enter = 'slide'; tile.exit = 'slideOff'; tile.rot = 0; tile.seed = f.rand(); tile.react = 0.02 + f.rand() * 0.03;
             tile.look = null; tile.lines = null; tile.size = 0; tile.color = '#fff'; tile.accent = '#fff'; tile.ink = '#000'; tile.hue = hue;
             tile.variant = (f.rand() * 4) | 0; tile.label = ''; tile.z = 0; tile.echo = false; tile.grad = null; tile.chars = false; tile.dir = 0;
-            tile.sx = 0; tile.sy = 0; tile.ex = 0; tile.ey = 0; tile.cx = tile.x + tile.w / 2; tile.cy = tile.y + tile.h / 2;
             // Entry / exit vectors: leave toward the nearest edge, arrive from a random edge or from nowhere.
             const toEdge = (px, py) => {
                 const dl = px, dr = W - px, dt = py, db = H - py, m = Math.min(dl, dr, dt, db);
@@ -157,10 +187,10 @@ FurumiViz.register({
             tile.sx = entry[0]; tile.sy = entry[1];
             const leave = toEdge(tile.cx, tile.cy);
             tile.ex = leave[0]; tile.ey = leave[1];
-            tiles.push(tile);
             return tile;
         }
-        function release(tile) { tile.alive = false; mark(tile.zone, -1); tile.lines = null; tile.grad = null; tile.look = null; pool.push(tile); }
+        function keep(tile, widget = null) { tile.widget = widget; mark(tile.zone, 1); tiles.push(tile); }
+        function recycle(tile) { tile.lines = null; tile.grad = null; tile.look = null; pool.push(tile); }
         function forceExit(f, tile, after) { const end = f.t + after; if (tile.t0 + tile.delay + tile.life > end) tile.life = end - tile.t0 - tile.delay; }
 
         function styleTile(f, tile, look, hueA) {
@@ -173,15 +203,21 @@ FurumiViz.register({
             tile.color = light ? hsl(hueA, 0.25, 0.96) : hsl(hueA, s, 0.74);
             tile.ink = hsl(hueA, 0.55, 0.09);
             tile.echo = f.rand() < 0.5;
-            tile.rot = f.reduced ? 0 : (f.rand() - 0.5) * (look.id === 'mono' || look.id === 'wide' ? 0.04 : 0.2);
+            tile.rot = f.reduced ? 0 : (f.rand() - 0.5) * (look.id === 'poster' || look.id === 'wide' ? 0.04 : 0.2);
+            if (look.fill === 'glass') {
+                tile.panelColor = hsl(hueA, 0.36, 0.12, 0.62);
+                tile.color = hsl(hueA, 0.18, 0.96);
+            }
             tile.dir = f.rand() < 0.5 ? 0 : 1;
         }
 
         /* Pour text into a tile: shrink the zone to the text, build per-glyph offsets when needed. */
-        function setText(f, tile, text, look) {
+        function setText(tile, text, look) {
+            tile.text = text;
             const minSize = clamp(Math.min(W, H) * 0.05, 16, 30);
             const maxSize = Math.min(Math.min(W, H) * 0.3, 190);
-            const result = fit(look, text, tile.w * 0.96, tile.h * 0.96, minSize, maxSize);
+            const card = look.fill === 'block' || look.fill === 'glass';
+            const result = fit(look, text, tile.w * (card ? 0.87 : 0.96), tile.h * (card ? 0.9 : 0.96), minSize, maxSize);
             if (!result) return false;
             tile.size = result.size;
             tile.lines = result.lines;
@@ -196,10 +232,10 @@ FurumiViz.register({
                 } else line.width = measure.measureText(line.text).width;
                 widest = Math.max(widest, line.width);
             }
-            const th = tile.lines.length * tile.size * look.lh, pad = look.fill === 'block' ? tile.size * 0.28 : tile.size * 0.06;
+            const th = tile.lines.length * tile.size * look.lh, pad = card ? tile.size * 0.28 : tile.size * 0.06;
             const w = widest + pad * 2, h = th + pad * 1.2;
             // Hug the text inside the reserved zone at a random alignment.
-            tile.x += (tile.w - Math.min(w, tile.w)) * f.rand(); tile.y += (tile.h - Math.min(h, tile.h)) * f.rand();
+            tile.x += (tile.w - Math.min(w, tile.w)) * tile.alignX; tile.y += (tile.h - Math.min(h, tile.h)) * tile.alignY;
             tile.w = Math.min(w, tile.w); tile.h = Math.min(h, tile.h);
             tile.cx = tile.x + tile.w / 2; tile.cy = tile.y + tile.h / 2;
             if (look.fill === 'grad') {
@@ -238,14 +274,18 @@ FurumiViz.register({
             let n = chars < 14 ? (f.rand() < 0.2 ? 2 : 1) : chars < 32 ? (f.rand() < 0.55 ? 2 : 1) : chars < 56 ? 2 + (f.rand() < 0.35 ? 1 : 0) : 3;
             if (words < 2) n = 1;
             n = Math.min(n, words, W < 520 ? 2 : 3);
-            const parts = splitInto(text, n);
+            let parts = splitInto(text, n);
+            if (new Set(parts).size !== parts.length) parts = [text];
             // Predicted lifetime: until the next line begins (the engine already knows it).
             const remain = clamp(f.lyrics.end - f.playback.position, 0.9, 14) - 0.12;
             const step = Math.max(0.1, beatLen / 2);
-            const shared = { look, hue: hueA };
-            let created = 0;
             for (let i = 0; i < parts.length; i++) {
                 const part = parts[i];
+                const continuing = tiles.find(tile => tile.z === 1 && tile.text === part);
+                if (continuing) {
+                    continuing.life = f.t + remain - continuing.t0 - continuing.delay;
+                    continue;
+                }
                 let tile = null;
                 for (let attempt = 0; attempt < 10 && !tile; attempt++) {
                     const portrait = f.rand() < 0.22 && W > 520;
@@ -254,46 +294,51 @@ FurumiViz.register({
                     const fh = portrait ? 0.3 + f.rand() * 0.35 : clamp((0.1 + f.rand() * 0.3) * (0.8 + longness * 0.2) + attempt * 0.02, 0.1, 0.8);
                     const zone = place(f, Math.round(cols * fw), Math.round(rows * fh), 12);
                     if (!zone) continue;
-                    const candidate = newTile(f, 'text', zone, remain, i * step + (natural ? 0 : 0));
-                    styleTile(f, candidate, shared.look, shared.hue + i * 6);
-                    if (setText(f, candidate, part, look) && candidate.size >= Math.min(W, H) * 0.052) tile = candidate;
+                    const candidate = newTile(f, 'text', zone, remain, i * step);
+                    styleTile(f, candidate, look, hueA + i * 6);
+                    if (setText(candidate, part, look) && candidate.size >= Math.min(W, H) * 0.052) tile = candidate;
                     else if (attempt === 9 && candidate.lines) tile = candidate;
-                    else release(candidate);
+                    else recycle(candidate);
                 }
                 if (!tile) continue;
                 tile.z = 1; tile.enterDur = natural ? 0.55 : 0.3; tile.life = Math.max(0.6, remain - tile.delay);
                 tile.exitDur = 0.42; tile.react = 0.025 + f.rand() * 0.035;
-                created++;
+                keep(tile);
                 if (i === 0 && f.t - lastRing > 0.5) { lastRing = f.t; addRing(f, tile.cx, tile.cy, tile.hue); }
             }
         }
 
         function spawnAmbient(f, kind) {
-            const a = f.audio, tr = f.track, pal = tr.palette;
-            const portrait = W < H;
-            const sq = f.rand() * 0.12 + (portrait ? 0.34 : 0.17);
+            const tr = f.track, pal = tr.palette;
+            if (tiles.some(tile => tile.widget === kind)) return false;
+            if (kind === 'art' && tr.art && f.t < nextCoverAt) return false;
             let zone, tile;
             const hueA = pick(f.rand, [pal.hue, pal.hue2, pal.hue + 40, pal.hue2 - 40]);
             const life = (f.lyrics.has ? 7 : 5) + f.rand() * 7;
             const beatDelay = 0;
             switch (kind) {
-                case 'art': { const n = Math.round(cols * (portrait ? 0.45 : 0.2) * (0.8 + f.rand() * 0.5)); zone = place(f, n, n); break; }
+                case 'art':
+                case 'ring': {
+                    const {cw, ch} = squareSpan(kind, f.rand());
+                    zone = place(f, cw, ch);
+                    break;
+                }
                 case 'spectrum': zone = place(f, Math.round(cols * (0.28 + f.rand() * 0.2)), Math.round(rows * (0.1 + f.rand() * 0.1))); break;
                 case 'scope': zone = place(f, Math.round(cols * (0.28 + f.rand() * 0.22)), Math.round(rows * (0.09 + f.rand() * 0.07))); break;
-                case 'ring': { const n = Math.round(cols * sq); zone = place(f, n, n); break; }
                 case 'spectrogram': zone = place(f, Math.round(cols * (0.3 + f.rand() * 0.25)), Math.round(rows * (0.14 + f.rand() * 0.12))); break;
                 case 'timeline': zone = place(f, Math.round(cols * (0.28 + f.rand() * 0.1)), Math.max(2, Math.round(rows * 0.13))); break;
                 case 'marquee': zone = place(f, cols, Math.max(1, Math.round(rows * 0.075)), 10); break;
                 default: {
                     const text = kind === 'title' ? tr.title : kind === 'artist' ? tr.artist : tr.release;
-                    if (!text) return false;
+                    if (!text || tiles.some(tile => tile.text === text)) return false;
                     const look = nextLook(f), fw = 0.26 + f.rand() * 0.34, fh = 0.12 + f.rand() * 0.2;
                     zone = place(f, Math.round(cols * fw), Math.round(rows * fh));
                     if (!zone) return false;
                     tile = newTile(f, 'text', zone, life, beatDelay);
                     styleTile(f, tile, look, hueA);
-                    if (!setText(f, tile, text, look)) { release(tile); return false; }
+                    if (!setText(tile, text, look)) { recycle(tile); return false; }
                     tile.label = LABEL[kind]; tile.enterDur = 0.7;
+                    keep(tile, kind);
                     return true;
                 }
             }
@@ -304,9 +349,16 @@ FurumiViz.register({
             tile.enter = f.reduced ? 'fade' : pick(f.rand, ['slide', 'zoom', 'flip', 'wipe', 'drop']);
             tile.exit = f.reduced ? 'fade' : pick(f.rand, ['slideOff', 'fade', 'collapse', 'blast']);
             tile.rot = f.reduced ? 0 : (f.rand() - 0.5) * (kind === 'marquee' ? 0.07 : 0.14);
-            if (kind === 'art' || kind === 'ring') { tile.w = tile.h = Math.min(tile.w, tile.h) || tile.w; tile.cx = tile.x + tile.w / 2; tile.cy = tile.y + tile.h / 2; }
-            if (kind === 'marquee') { tile.life = 6 + f.rand() * 5; tile.enter = 'slide'; tile.exit = 'slideOff'; }
+            if (kind === 'art' && tr.art) {
+                tile.life = 10 + f.rand() * 4;
+                nextCoverAt = f.t + tile.life + tile.exitDur + 3 + f.rand() * 2;
+            }
+            if (kind === 'marquee') {
+                tile.text = [tr.title, tr.artist, tr.release].filter(Boolean).join('   /   ').toUpperCase() + '   /   ';
+                tile.life = 6 + f.rand() * 5; tile.enter = 'slide'; tile.exit = 'slideOff';
+            }
             tile.enterDur = 0.7;
+            keep(tile, kind);
             return true;
         }
 
@@ -352,9 +404,10 @@ FurumiViz.register({
             ctx.font = fontOf(look, size);
             ctx.textBaseline = 'middle';
             const top = -(n - 1) * lh / 2;
-            if (look.fill === 'block') {
-                ctx.fillStyle = tile.accent; ctx.beginPath(); roundRect(ctx, -tile.w / 2, -tile.h / 2, tile.w, tile.h, size * 0.2); ctx.fill();
-                ctx.fillStyle = tile.ink;
+            if (look.fill === 'block' || look.fill === 'glass') {
+                ctx.fillStyle = look.fill === 'glass' ? tile.panelColor : tile.accent;
+                ctx.beginPath(); roundRect(ctx, -tile.w / 2, -tile.h / 2, tile.w, tile.h, size * 0.2); ctx.fill();
+                ctx.fillStyle = look.fill === 'glass' ? tile.color : tile.ink;
             } else if (look.fill === 'grad') ctx.fillStyle = tile.grad;
             else if (look.fill === 'outline') { ctx.strokeStyle = tile.accent; ctx.lineWidth = Math.max(1.2, size * 0.03); ctx.lineJoin = 'round'; ctx.fillStyle = tile.accent; }
             else ctx.fillStyle = tile.color;
@@ -514,14 +567,18 @@ FurumiViz.register({
         }
 
         function drawMarquee(ctx, tile, f) {
-            const tr = f.track, text = [tr.title, tr.artist, tr.release].filter(Boolean).join('   /   ') + '   /   ';
+            const text = tile.text;
             const h = tile.h, size = h * 0.62;
             ctx.fillStyle = tile.accent; ctx.fillRect(-tile.w / 2, -h / 2, tile.w, h);
             ctx.font = `800 ${size}px ${LOOKS[0].family}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = tile.ink;
-            const unit = ctx.measureText(text).width || 1, speed = 40 + f.audio.energy * 80 + (f.audio.bpm || 100) * 0.6;
+            if (size !== tile.marqueeSize) {
+                tile.marqueeSize = size;
+                tile.marqueeWidth = ctx.measureText(text).width || 1;
+            }
+            const unit = tile.marqueeWidth, speed = 40 + f.audio.energy * 80 + (f.audio.bpm || 100) * 0.6;
             let x = -tile.w / 2 - ((f.t * speed) % unit);
             ctx.save(); ctx.beginPath(); ctx.rect(-tile.w / 2, -h / 2, tile.w, h); ctx.clip();
-            for (let guard = 0; x < tile.w / 2 && guard < 12; guard++, x += unit) ctx.fillText(text.toUpperCase(), x, 0);
+            for (let guard = 0; x < tile.w / 2 && guard < 12; guard++, x += unit) ctx.fillText(text, x, 0);
             ctx.restore();
         }
 
@@ -614,7 +671,7 @@ FurumiViz.register({
             }
             ctx.fill();
             // Foot spectrum: the platform's band buffer used as plain geometry.
-            const bw = W / NB, base = H, max = H * 0.22;
+            const bw = W / NB, base = bottom, max = (bottom - top) * 0.22;
             ctx.fillStyle = hsl(hue, 0.7, 0.55, 0.16); ctx.beginPath();
             for (let i = 0; i < NB; i++) { const v = a.bands[i] * max; ctx.rect(i * bw + 1, base - v, bw - 2, v); }
             ctx.fill();
@@ -652,9 +709,18 @@ FurumiViz.register({
             // Ambient widgets on the beat grid.
             if (a.beatIndex !== lastBeatIndex) {
                 lastBeatIndex = a.beatIndex;
-                let ambient = 0; for (const tile of tiles) if (tile.z === 0 && tile.kind !== 'marquee') ambient++;
+                let ambient = 0, hasCover = false;
+                for (const tile of tiles) {
+                    if (tile.widget) ambient++;
+                    if (tile.widget === 'art') hasCover = true;
+                }
                 const limit = Math.round((ly.has ? 3 : 6) + f.quality * (ly.has ? 2 : 3));
-                if (a.beatIndex >= nextAmbientBeat && ambient < limit) {
+                if (f.track.art && !hasCover && f.t >= nextCoverAt && spawnAmbient(f, 'art')) {
+                    ambient++; hasCover = true;
+                }
+                // Keep one ambient slot for the next appearance of the cover.
+                const room = limit - (f.track.art && !hasCover ? 1 : 0);
+                if (a.beatIndex >= nextAmbientBeat && ambient < room) {
                     for (let tries = 0; tries < 3; tries++) if (spawnAmbient(f, nextAmbient(f))) break;
                     nextAmbientBeat = a.beatIndex + (bootLeft > 0 ? (bootLeft--, 2) : (ly.has ? 6 : 3) + ((f.rand() * 4) | 0));
                 }
@@ -664,18 +730,27 @@ FurumiViz.register({
         }
 
         return {
-            resize(w, h) { relayout(w, h); },
+            resize(w, h, dpr, f) { relayout(w, h, f); },
             onTrack(f) {
+                // The engine also notifies us when the same track's artwork finishes loading.
+                if (trackKey === f.track.key) return;
+                trackKey = f.track.key; nextCoverAt = 0;
                 for (const tile of tiles) forceExit(f, tile, 0.05 + f.rand() * 0.2);
                 lastIndex = -2; bootLeft = 4; nextAmbientBeat = f.audio.beatIndex; lastBeatIndex = -1; ambientBag = []; ambientBag.push('timeline', 'title', 'spectrum', 'art'); lookBag = [];
             },
             frame(ctx, f) {
                 setPalette(f);
-                if (!W) relayout(f.w, f.h);
+                if (!W) relayout(f.w, f.h, f);
                 direct(f);
                 // Camera: breathing zoom on the beat, almost imperceptible drift.
                 ctx.save();
                 drawBackdrop(ctx, f);
+                // Clip before camera motion so sliding or rotating tiles cannot cross controls.
+                ctx.beginPath(); ctx.rect(0, top, W, bottom - top); ctx.clip();
+                const menu = f.stage.menu;
+                if (menu) {
+                    ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.rect(menu.x, menu.y, menu.w, menu.h); ctx.clip('evenodd');
+                }
                 if (!f.reduced) {
                     const z = 1 + 0.008 * f.audio.pulse * (0.4 + f.audio.bass);
                     ctx.translate(W / 2, H / 2); ctx.rotate(Math.sin(f.t * 0.13) * 0.003); ctx.scale(z, z); ctx.translate(-W / 2, -H / 2);
@@ -685,7 +760,9 @@ FurumiViz.register({
                 ctx.restore();
                 for (let i = tiles.length - 1; i >= 0; i--) {
                     const tile = tiles[i];
-                    if (f.t > tile.t0 + tile.delay + tile.life + tile.exitDur + 0.05) { tiles.splice(i, 1); release(tile); }
+                    if (f.t > tile.t0 + tile.delay + tile.life + tile.exitDur + 0.05) {
+                        tiles.splice(i, 1); mark(tile.zone, -1); recycle(tile);
+                    }
                 }
             },
             stats() { return `${tiles.length} tiles  grid ${cols}x${rows}`; },

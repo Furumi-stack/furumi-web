@@ -47,6 +47,8 @@ sandbox, Rhai or WASM.
 All values are normalised 0..1 unless noted. The object is reused every frame.
 
 - `f.t`, `f.dt`, `f.n`, `f.w`, `f.h`, `f.dpr`, `f.quality` (0.35..1), `f.reduced`, `f.rand()`
+- `f.stage.top` and `f.stage.bottom` bound the space between player controls in canvas CSS pixels.
+  When the view menu is open, `f.stage.menu` gives its rectangle as `{x, y, w, h}`.
 - `f.audio.bands[31]` (40 Hz–16 kHz, log), `peaks[31]`, `spectrum[256]` (linear FFT), `wave[256]`
   (auto-scaled, zero-crossing triggered), `hist` ring (`HIST` × 31, newest at `histHead`)
 - `f.audio.bass lowMid mid highMid treble energy level rms peak centroid flux`

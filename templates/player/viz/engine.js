@@ -350,6 +350,7 @@ function createFrame() {
     return {
         t: 0, dt: 0, n: 0, w: 0, h: 0, dpr: 1, quality: 1, reduced: false, debug: false,
         rand: Math.random,
+        stage: { top: 0, bottom: 0, menu: null },
         audio: null,
         track: { key: '', title: '', artist: '', release: '', duration: 0, art: null, palette: { hue: 200, hue2: 340, sat: .7, light: .5, dark: false } },
         playback: { position: 0, duration: 0, progress: 0, playing: false },
@@ -364,8 +365,9 @@ function lineIndex(lines, ms) {
 }
 
 class Runner {
-    constructor(canvas, element, source) {
+    constructor(canvas, element, source, controls = {}) {
         this.canvas = canvas;
+        this.controls = controls;
         this.source = source;
         this.tap = new AudioTap(element);
         this.f = createFrame();
@@ -379,6 +381,7 @@ class Runner {
         this.f.debug = /[?&]vizdebug/.test(location.search) || localStorage.getItem('furumi.viz.debug') === '1';
         this.resizeObserver = new ResizeObserver(() => { this.pendingResize = true; });
         this.resizeObserver.observe(canvas);
+        for (const control of Object.values(controls)) if (control) this.resizeObserver.observe(control);
         this.onVisibility = () => { if (document.hidden) this.halt(); else if (this.wanted) this.begin(); };
         document.addEventListener('visibilitychange', this.onVisibility);
         this.loop = this.loop.bind(this);
@@ -417,10 +420,21 @@ class Runner {
         // Fill-rate is the mobile bottleneck; ease the backing store down as quality drops.
         const dpr = Math.min(window.devicePixelRatio || 1, coarse ? 2 : 2.5) * (f.quality < 0.55 ? 0.6 : f.quality < 0.8 ? 0.8 : 1);
         const d = Math.max(1, Math.round(dpr * 4) / 4);
-        if (!force && w === this.cssW && h === this.cssH && d === f.dpr) return;
-        this.cssW = w; this.cssH = h; f.w = w; f.h = h; f.dpr = d;
-        this.canvas.width = Math.round(w * d); this.canvas.height = Math.round(h * d);
+        const {header, footer, menu} = this.controls;
+        const top = Math.min(h, (header?.offsetHeight || 0) + 10);
+        const bottom = Math.max(top, h - (footer?.offsetHeight || 0) - 10);
+        const popup = menu?.getBoundingClientRect();
+        // Include the few pixels travelled by the menu's opening animation.
+        f.stage.menu = popup?.height ? { x: popup.left - rect.left - 10, y: popup.top - rect.top - 10,
+            w: popup.width + 20, h: popup.height + 20 } : null;
         this.pendingResize = false;
+        const resized = force || w !== this.cssW || h !== this.cssH || d !== f.dpr;
+        if (!resized && top === f.stage.top && bottom === f.stage.bottom) return;
+        f.stage.top = top; f.stage.bottom = bottom;
+        this.cssW = w; this.cssH = h; f.w = w; f.h = h; f.dpr = d;
+        if (resized) {
+            this.canvas.width = Math.round(w * d); this.canvas.height = Math.round(h * d);
+        }
         this.scene?.resize?.(w, h, d, f);
     }
 
@@ -527,6 +541,6 @@ window.FurumiViz = {
     register(def) { scenes.set(def.id, def); },
     list() { return [...scenes.values()].map(({ id, name }) => ({ id, name })); },
     has(id) { return scenes.has(id); },
-    mount(canvas, element, source) { return new Runner(canvas, element, source); },
+    mount(canvas, element, source, controls) { return new Runner(canvas, element, source, controls); },
 };
 })();

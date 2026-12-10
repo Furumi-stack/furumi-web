@@ -64,7 +64,14 @@ document.addEventListener('alpine:init', () => {
             if (this.isViz()) {
                 const canvas = document.querySelector('.lyrics-viz');
                 if (!canvas) return;
-                if (!vizRunner) vizRunner = FurumiViz.mount(canvas, window.furumiAudio, () => this.vizSource());
+                if (!vizRunner) {
+                    const dialog = canvas.closest('.lyrics-dialog');
+                    vizRunner = FurumiViz.mount(canvas, window.furumiAudio, () => this.vizSource(), {
+                        header: dialog.querySelector('.lyrics-header'),
+                        footer: dialog.querySelector('.lyrics-footer'),
+                        menu: dialog.querySelector('.lyr-menu'),
+                    });
+                }
                 vizRunner.start(this.view.slice(4));
                 this.wake(true);
             } else if (vizRunner) {
