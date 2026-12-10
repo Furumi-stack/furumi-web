@@ -364,6 +364,7 @@ document.addEventListener('alpine:init', () => {
     // -----------------------------------------------------------------------
     const audio = new Audio();
     audio.preload = 'auto';
+    window.furumiAudio = audio;   // read by the lyrics visualizer (Web Audio analysis tap)
 
     // Keep frame-by-frame movement outside Alpine's reactive state.
     let sheetMotion = null, sheetDrag = null;

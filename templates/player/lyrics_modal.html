@@ -2,32 +2,68 @@
 <template x-if="$store.lyrics.visible">
     <div class="lyrics-overlay" :class="{'lyrics-fullscreen':$store.lyrics.follow}" @click.self="$store.lyrics.close()">
         <section class="lyrics-dialog" role="dialog" aria-modal="true" aria-labelledby="lyrics-title" tabindex="-1"
-                 x-init="$nextTick(()=>$el.focus())" @keydown.escape.window.stop.prevent="$store.lyrics.close()" @keydown="$store.lyrics.trap($event,$el)"
+                 :data-view="$store.lyrics.isViz()?'viz':'lyrics'" :class="{'is-awake':$store.lyrics.awake}"
+                 x-init="$nextTick(()=>$el.focus()); $store.lyrics.syncViz()"
+                 @keydown.escape.window.stop.prevent="$store.lyrics.close()" @keydown="$store.lyrics.trap($event,$el); $store.lyrics.wake(true)"
+                 @pointermove="$store.lyrics.wake()" @pointerdown.capture="$store.lyrics.wake(true)"
                  x-effect="$store.lyrics.tick($store.player.currentTrack,$store.player.currentTime)">
+            <canvas class="lyrics-viz" aria-hidden="true"></canvas>
             <header class="lyrics-header">
-                <div class="lyrics-heading"><small x-text="$store.lyrics.follow?$store.lyrics.text('following'):$store.lyrics.text('preview')"></small>
+                <div class="lyrics-heading">
+                    <span class="lyrics-eyebrow"><i aria-hidden="true" :class="{live:$store.lyrics.follow}"></i><span x-text="$store.lyrics.follow?$store.lyrics.text('following'):$store.lyrics.text('preview')"></span></span>
                     <h2 id="lyrics-title" x-text="$store.lyrics.track?.title || $store.lyrics.text('lyrics')"></h2>
                     <p x-text="($store.lyrics.track?.artists || []).map(a=>a.name || a.label).join(', ')"></p>
-                    <div class="lyrics-status" role="status" aria-live="polite" x-show="$store.lyrics.status()">
-                        <span x-text="$store.lyrics.text($store.lyrics.status())"></span>
+                    <div class="lyrics-status" role="status" aria-live="polite" :class="{idle:!$store.lyrics.status() || $store.lyrics.isViz()}">
+                        <span x-text="$store.lyrics.status() ? $store.lyrics.text($store.lyrics.status()) : ''"></span>
                         <button type="button" x-show="$store.lyrics.error" @click="$store.lyrics.load($store.lyrics.track)" x-text="$store.lyrics.text('retry')"></button>
                     </div>
                 </div>
                 <div class="lyrics-header-actions" @keydown.space.stop>
-                    <button type="button" class="lyrics-copy" x-show="!$store.lyrics.follow && $store.lyrics.canCopy()"
+                    <div class="lyr-select" x-show="$store.lyrics.canViz()"
+                         x-data="{open:false,
+                                  items(){return [...this.$refs.menu.querySelectorAll('[role=option]')]},
+                                  show(){this.open=true;this.$nextTick(()=>(this.$refs.menu.querySelector('[aria-selected=true]')||this.items()[0])?.focus())},
+                                  move(step){if(!this.open)return this.show();const list=this.items(),at=list.indexOf(document.activeElement);list[(at+step+list.length)%list.length]?.focus()},
+                                  choose(id){$store.lyrics.setView(id);this.open=false;this.$refs.button.focus()}}"
+                         @click.outside="open=false" @focusout="if(open && !$el.contains($event.relatedTarget)) open=false"
+                         @keydown.escape="if(open){$event.stopPropagation();$event.preventDefault();open=false;$refs.button.focus()}"
+                         @keydown.arrow-down.prevent="move(1)" @keydown.arrow-up.prevent="move(-1)">
+                        <button type="button" class="lyr-btn lyr-select-button" x-ref="button" aria-haspopup="listbox" :aria-expanded="open"
+                                :aria-label="$store.lyrics.text('view')+': '+$store.lyrics.currentView().label" @click="open?open=false:show()">
+                            <svg x-show="$store.lyrics.currentView().icon==='lyrics'" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h16M4 12h10M4 17.5h13"/></svg>
+                            <svg x-show="$store.lyrics.currentView().icon==='viz'" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19v-6M10 19V5M15 19V9M20 19v-4"/></svg>
+                            <span class="lyr-label" x-text="$store.lyrics.currentView().label"></span>
+                            <svg class="lyr-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                        </button>
+                        <div class="lyr-menu" role="listbox" x-ref="menu" x-show="open" x-cloak :aria-label="$store.lyrics.text('view')"
+                             x-transition:enter="lyr-menu-motion" x-transition:enter-start="lyr-menu-hidden" x-transition:enter-end="lyr-menu-shown"
+                             x-transition:leave="lyr-menu-motion" x-transition:leave-start="lyr-menu-shown" x-transition:leave-end="lyr-menu-hidden">
+                            <template x-for="view in $store.lyrics.views()" :key="view.id">
+                                <button type="button" class="lyr-option" role="option" :aria-selected="view.id===$store.lyrics.currentView().id" @click="choose(view.id)">
+                                    <svg x-show="view.icon==='lyrics'" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h16M4 12h10M4 17.5h13"/></svg>
+                                    <svg x-show="view.icon==='viz'" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19v-6M10 19V5M15 19V9M20 19v-4"/></svg>
+                                    <span x-text="view.label"></span>
+                                    <svg class="lyr-tick" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+                                </button>
+                            </template>
+                        </div>
+                    </div>
+                    <button type="button" class="lyr-btn icon lyrics-copy" x-show="!$store.lyrics.follow && $store.lyrics.canCopy()"
                             @click="$store.lyrics.copy($el)" :data-result="$store.lyrics.copyResult"
                             :title="$store.lyrics.text($store.lyrics.copyResult || 'copy')" :aria-label="$store.lyrics.text('copy')">
                         <svg viewBox="0 0 24 24" aria-hidden="true">
                             <g x-show="!$store.lyrics.copyResult"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></g>
-                            <path x-show="$store.lyrics.copyResult==='copied'" d="m4 12 5 5L20 6"/>
-                            <path x-show="$store.lyrics.copyResult==='copyFailed'" d="M12 4v10m0 4v1"/>
+                            <path x-show="$store.lyrics.copyResult==='copied'" d="m5 12.5 4.5 4.5L19 7.5"/>
+                            <path x-show="$store.lyrics.copyResult==='copyFailed'" d="M12 5v9m0 4v1"/>
                         </svg>
                     </button>
                     <span class="lyrics-copy-result" role="status" aria-live="polite" x-text="$store.lyrics.copyResult && $store.lyrics.text($store.lyrics.copyResult)"></span>
-                    <button class="lyrics-close" type="button" @click="$store.lyrics.close()" :aria-label="$store.lyrics.text('close')">✕</button>
+                    <button class="lyr-btn icon lyrics-close" type="button" @click="$store.lyrics.close()" :aria-label="$store.lyrics.text('close')" :title="$store.lyrics.text('close')">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+                    </button>
                 </div>
             </header>
-            <div class="lyrics-scroll" x-show="$store.lyrics.follow || $store.lyrics.canCopy()"
+            <div class="lyrics-scroll" x-show="$store.lyrics.follow || $store.lyrics.canCopy()" :inert="$store.lyrics.isViz()"
                  @wheel.passive="$store.lyrics.holdUntil=Date.now()+5000" @touchstart.passive="$store.lyrics.holdUntil=Date.now()+5000">
                 <div class="lyrics-lines" x-show="$store.lyrics.lines.length>0"
                      x-data="{ observer:null, init() { this.observer = new ResizeObserver(() => { if ($store.lyrics.alignOnOpen) $store.lyrics.scroll() }); this.observer.observe($el) }, destroy() { this.observer.disconnect() } }">
@@ -40,22 +76,31 @@
             </div>
             <footer class="lyrics-footer" x-show="$store.lyrics.follow || $store.lyrics.versions.length">
                 <div class="lyrics-versions" role="group" :aria-label="$store.lyrics.text('version')"
-                     x-show="$store.lyrics.versions.length" @keydown.space.stop @keydown.left.stop @keydown.right.stop>
+                     x-show="$store.lyrics.versions.length && !$store.lyrics.isViz()" @keydown.space.stop @keydown.left.stop @keydown.right.stop>
                     <template x-for="(version,index) in $store.lyrics.versions" :key="index">
-                        <span class="lyrics-version-option">
-                            <span x-show="index>0" aria-hidden="true">·</span>
-                            <button type="button" class="lyrics-version-choice" :aria-pressed="index===$store.lyrics.selected"
-                                    :title="$store.lyrics.versionLabel(version)" x-text="$store.lyrics.versionName(version,index)"
-                                    @click="if (index!==$store.lyrics.selected) $store.lyrics.choose(index)"></button>
-                        </span>
+                        <button type="button" class="lyrics-version-choice" :aria-pressed="index===$store.lyrics.selected"
+                                :title="$store.lyrics.versionLabel(version)" x-text="$store.lyrics.versionName(version,index)"
+                                @click="if (index!==$store.lyrics.selected) $store.lyrics.choose(index)"></button>
                     </template>
                 </div>
                 <div class="lyrics-transport" x-show="$store.lyrics.follow">
-                    <button @click="$store.player.prev()" :aria-label="$store.lyrics.text('previous')">⏮</button>
-                    <button @click="$store.player.toggle()" :aria-label="$store.lyrics.text('play')" x-text="$store.player.isPlaying?'Ⅱ':'▶'"></button>
-                    <button @click="$store.player.next()" :aria-label="$store.lyrics.text('next')">⏭</button>
+                    <button type="button" class="lyr-transport" @click="$store.player.prev()" :aria-label="$store.lyrics.text('previous')" :title="$store.lyrics.text('previous')">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6z"/><path d="M19.2 5.8v12.4a.7.7 0 0 1-1.1.6l-8.5-6.2a.7.7 0 0 1 0-1.2l8.5-6.2a.7.7 0 0 1 1.1.6z"/></svg>
+                    </button>
+                    <button type="button" class="lyr-transport lyr-play" @click="$store.player.toggle()"
+                            :aria-label="$store.lyrics.text($store.player.isPlaying?'pause':'play')" :title="$store.lyrics.text($store.player.isPlaying?'pause':'play')">
+                        <svg x-show="!$store.player.isPlaying" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.4v13.2a.8.8 0 0 0 1.2.7l10.6-6.6a.8.8 0 0 0 0-1.4L9.2 4.7A.8.8 0 0 0 8 5.4z"/></svg>
+                        <svg x-show="$store.player.isPlaying" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="4.5" width="4.2" height="15" rx="1.3"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.3"/></svg>
+                    </button>
+                    <button type="button" class="lyr-transport" @click="$store.player.next()" :aria-label="$store.lyrics.text('next')" :title="$store.lyrics.text('next')">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2z"/><path d="M4.8 5.8v12.4a.7.7 0 0 0 1.1.6l8.5-6.2a.7.7 0 0 0 0-1.2L5.9 5.2a.7.7 0 0 0-1.1.6z"/></svg>
+                    </button>
                 </div>
-                <button x-show="$store.lyrics.lines.length && $store.lyrics.active>=0" @click="$store.lyrics.scroll(true)" x-text="$store.lyrics.text('resume')"></button>
+                <button type="button" class="lyr-btn lyrics-resume" x-show="$store.lyrics.lines.length && $store.lyrics.active>=0 && !$store.lyrics.isViz()"
+                        @click="$store.lyrics.scroll(true)" :aria-label="$store.lyrics.text('resume')" :title="$store.lyrics.text('resume')">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
+                    <span class="lyr-label" x-text="$store.lyrics.text('resume')"></span>
+                </button>
             </footer>
         </section>
     </div>

@@ -9,6 +9,9 @@
   configurable from stored lyrics support.
 - Desktop/mobile lyrics view following playback, individual track previews,
   availability icons, and local version editing in the admin track editor.
+- Lyrics window redesign: one icon set, stable header/footer grid, and a view switcher. A new
+  canvas visualization platform (live Web Audio analysis, beat tracking, adaptive quality) ships
+  with the "Typeset" lyric typography scene; see `docs/visualizer.md`.
 
 ## v0.16.10 — 2026-12-08
 

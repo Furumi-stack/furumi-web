@@ -1,11 +1,15 @@
 <script>
 document.addEventListener('alpine:init', () => {
-    let captionRequest;
+    let captionRequest, vizRunner = null, vizStop = 0, wakeTimer = 0, wakeAt = 0;
+    const vizSource = {track:{key:'',title:'',artist:'',release:'',cover:''}, position:0, duration:0, playing:false, lyrics:null};
+    let vizTrack = null;
+    const raw = value => (window.Alpine?.raw ? Alpine.raw(value) : value);
     Alpine.store('lyrics', {
         visible:false, follow:false, track:null, versions:[], selected:0,
         lines:[], active:-1, loading:false, error:false, generation:0, copyResult:'',
         loadedKey:null, holdUntil:0, previousFocus:null, previousOverflow:'', alignOnOpen:false,
-        captionKey:'', captionLines:[],
+        captionKey:'', captionLines:[], view:'lyrics', awake:false,
+        init() { try { this.view = localStorage.getItem('furumi.lyrics.view') || 'lyrics'; } catch { /* storage may be unavailable */ } },
         text(key) {
             const labels={lyrics:['Lyrics','Текст песни'],available:['Available · view','Есть · посмотреть'],unavailable:['Not available','Нет текста'],
                 loading:['Loading lyrics…','Загрузка текста…'],missing:['No lyrics for this track yet.','Для этого трека текста пока нет.'],
@@ -13,7 +17,8 @@ document.addEventListener('alpine:init', () => {
                 retry:['Retry','Повторить'],close:['Close','Закрыть'],version:['Lyrics version','Версия текста'],following:['Following playback','Следует за воспроизведением'],
                 copy:['Copy lyrics','Скопировать текст'],copied:['Copied','Скопировано'],copyFailed:['Could not copy lyrics','Не удалось скопировать текст'],
                 timed:['Synced','С таймкодами'],plain:['Plain text','Без таймкодов'],
-                preview:['Track lyrics','Просмотр текста'],resume:['Follow lyrics','Следить за текстом'],play:['Play / pause','Играть / пауза'],previous:['Previous track','Предыдущий трек'],next:['Next track','Следующий трек']};
+                preview:['Track lyrics','Просмотр текста'],view:['View','Вид'],visualizer:['Visualizer','Визуализация'],pause:['Pause','Пауза'],
+                resume:['Follow lyrics','Следить за текстом'],play:['Play','Играть'],previous:['Previous track','Предыдущий трек'],next:['Next track','Следующий трек']};
             return labels[key]?.[document.documentElement.lang.startsWith('ru')?1:0] || key;
         },
         key(track) {
@@ -31,9 +36,72 @@ document.addEventListener('alpine:init', () => {
             this.load(follow?Alpine.store('player').currentTrack:track);
         },
         close() {
+            this.stopViz(true);
             this.visible=false; this.generation++; this.loadedKey=null;
             document.body.style.overflow=this.previousOverflow;
             this.previousFocus?.focus?.();
+        },
+        /* ---- visualizer views ---- */
+        lang() { return document.documentElement.lang.startsWith('ru') ? 'ru' : 'en'; },
+        views() {
+            const list = [{id:'lyrics', label:this.text('lyrics'), icon:'lyrics'}];
+            if (window.FurumiViz) for (const viz of FurumiViz.list()) list.push({id:'viz:' + viz.id, label:this.text('visualizer') + ' · ' + (viz.name[this.lang()] || viz.name.en), icon:'viz'});
+            return list;
+        },
+        canViz() { return this.follow && !!window.FurumiViz && !!window.furumiAudio && FurumiViz.list().length > 0; },
+        isViz() { return this.view.startsWith('viz:') && this.canViz() && FurumiViz.has(this.view.slice(4)); },
+        currentView() { const views = this.views(); return views.find(item => item.id === (this.isViz() ? this.view : 'lyrics')) || views[0]; },
+        setView(id) {
+            if (id === this.view) return;
+            this.view = id;
+            try { localStorage.setItem('furumi.lyrics.view', id); } catch { /* optional preference */ }
+            this.syncViz();
+        },
+        // Runs inside the click that chose the view, so the audio graph may start on iOS.
+        syncViz() {
+            clearTimeout(vizStop);
+            if (!this.visible) return;
+            if (this.isViz()) {
+                const canvas = document.querySelector('.lyrics-viz');
+                if (!canvas) return;
+                if (!vizRunner) vizRunner = FurumiViz.mount(canvas, window.furumiAudio, () => this.vizSource());
+                vizRunner.start(this.view.slice(4));
+                this.wake(true);
+            } else if (vizRunner) {
+                const runner = vizRunner;
+                vizStop = setTimeout(() => { if (vizRunner === runner) runner.stop(); }, 180);
+            }
+        },
+        stopViz(destroy) {
+            clearTimeout(vizStop); clearTimeout(wakeTimer); this.awake = false;
+            if (destroy && vizRunner) { vizRunner.destroy(); vizRunner = null; }
+        },
+        wake(gesture) {
+            if (!this.isViz()) return;
+            const now = performance.now();
+            if (!this.awake) this.awake = true;
+            if (gesture) vizRunner?.arm();
+            if (now - wakeAt < 400 && !gesture) return;
+            wakeAt = now;
+            clearTimeout(wakeTimer);
+            wakeTimer = setTimeout(() => { this.awake = false; }, 3400);
+        },
+        vizSource() {
+            const player = raw(Alpine.store('player')), audio = window.furumiAudio, track = player.currentTrack;
+            if (track !== vizTrack) {
+                vizTrack = track;
+                const t = vizSource.track;
+                t.key = track ? (this.key(track) || String(track.id || '')) : '';
+                t.title = track?.title || '';
+                t.artist = (track?.artists || []).map(artist => artist.name || artist.label).join(', ');
+                t.release = track?.release_title || track?.release?.title || track?.album || '';
+                t.cover = track?.cover_url || '';
+            }
+            vizSource.position = audio.currentTime || 0;
+            vizSource.duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : Number(track?.duration_seconds || 0);
+            vizSource.playing = !audio.paused && !audio.ended;
+            vizSource.lyrics = this.lines.length && this.sameTrack(track) ? raw(this.lines) : null;
+            return vizSource;
         },
         async *versionSources(track, signal) {
             const read = async url => {
