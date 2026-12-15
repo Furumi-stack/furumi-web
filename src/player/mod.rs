@@ -32,6 +32,7 @@ mod track_archive;
 mod download_history;
 mod dto;
 mod helpers;
+mod home;
 mod listening;
 mod pins;
 mod playlist_artwork;
@@ -8164,6 +8165,7 @@ impl App for PlayerApp {
         Router::with_urls([
             history, hide_history,
             pins::route(pool.clone(), pool_config.clone()),
+            home::route(pool.clone(), pool_config.clone()),
             playlist_artwork::route(pool.clone(), pool_config.clone()),
             // -- Current user profile --
             Route::with_handler_and_name(

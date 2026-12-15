@@ -1,0 +1,50 @@
+<template x-if="$store.library.view === 'home'">
+    <section class="music-home" x-data="{ get home() { return $store.library.home } }">
+        {% include "player/collection_header.html" %}
+        <template x-if="!home && $store.library.homeLoading">
+            <div class="home-loading">
+                <i class="skeleton-bar" aria-hidden="true"></i>
+                {% include "player/skeleton_cards.html" %}
+                {% include "player/skeleton_tracks.html" %}
+            </div>
+        </template>
+        <div class="home-error" x-show="$store.library.homeError" role="alert">
+            <span>{{ t.player_home_failed }}</span>
+            <button type="button" class="release-action-btn secondary" @keydown.space.stop @click="$store.library.loadHome()">{{ t.player_home_retry }}</button>
+        </div>
+        <template x-for="key in ['recent', 'suggestions']" :key="key">
+            <section x-data="{ get tracks() { return home?.[key] || [] } }"
+                     x-show="tracks.length" :class="key === 'recent' ? 'home-recent' : 'home-picks'">
+                <header>
+                    <h2 x-text="key === 'recent' ? '{{ t.player_recent_plays }}' : home?.personalized ? '{{ t.player_suggestions }}' : '{{ t.player_recent_additions }}'"></h2>
+                    <a class="artist-link" href="#listening/history" x-show="key === 'recent'">{{ t.player_my_listening }} <span aria-hidden="true">→</span></a>
+                </header>
+                <div class="home-tracks">
+                    <template x-for="(track, index) in tracks" :key="track.id">
+                        <div class="home-track" data-track-quick-actions :class="{playing: $store.player.currentTrack?.id === track.id}">
+                            <button type="button" class="home-play" @keydown.space.stop
+                                    :aria-label="'{{ t.player_play }} · ' + track.title"
+                                    @click="$store.queue.playRelease(tracks, index)"
+                                    x-text="track.title" :title="track.title"></button>
+                            <span class="home-cover">
+                                <span aria-hidden="true">♫</span>
+                                <template x-if="track.cover_url">
+                                    <img x-artwork="track.cover_url" loading="lazy" alt="">
+                                </template>
+                                <span class="home-play-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>
+                                </span>
+                            </span>
+                            <div class="home-artists">{% include "player/track_artist_links.html" %}</div>
+                            <a class="home-album artist-link" :href="$store.library.releaseHref($store.library.trackRelease(track))"
+                               x-text="track.release_title"></a>
+                            <span class="home-duration" x-text="formatTime(track.duration_seconds)"></span>
+                            {% include "player/track_actions_button.html" %}
+                        </div>
+                    </template>
+                </div>
+            </section>
+        </template>
+        <p class="empty-state" x-show="home && !home.recent?.length && !home.suggestions?.length">{{ t.player_home_empty }}</p>
+    </section>
+</template>

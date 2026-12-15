@@ -281,6 +281,13 @@ translations! {
     player_library:          "Library"                         , "Библиотека";
     player_artists:          "Artists"                         , "Артисты";
     player_global_library:   "Catalog"                         , "Каталог";
+    player_for_you:          "For you"                         , "Для вас";
+    player_recent_plays:     "Recently played"                 , "Недавно слушали";
+    player_suggestions:      "Suggested tracks"                , "Рекомендации";
+    player_recent_additions: "Recently added"                  , "Недавно добавлено";
+    player_home_empty:       "No tracks in the catalog yet."   , "В каталоге пока нет треков.";
+    player_home_failed:      "Could not load music for you."   , "Не удалось загрузить музыку для вас.";
+    player_home_retry:       "Retry"                           , "Повторить";
     player_all_music:        "All music"                       , "Вся музыка";
     player_followed_page:    "Followed"                        , "Подписки";
     player_my_listening:     "My listening"                    , "Мои прослушивания";

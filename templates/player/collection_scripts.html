@@ -117,7 +117,7 @@ document.addEventListener('alpine:init', () => {
         },
         dismissUndo(id, event) {
             this.expireUndo(id);
-            if (event.detail === 0) Alpine.nextTick(() => this.focusVisible('.music-nav-pages a[href="#artists"]'));
+            if (event.detail === 0) Alpine.nextTick(() => this.focusVisible('.music-nav-pages .catalog-nav'));
         },
         undo(id, event) {
             const notice = this.undoNotices.find(n => n.id === id);

@@ -1845,14 +1845,16 @@ document.addEventListener('alpine:init', () => {
                         const response = await fetch('/api/player/history', {
                             method: 'POST', headers: {'Content-Type':'application/json'}, body, keepalive: true,
                         });
-                        if (response.ok) return;
+                        if (response.ok) return true;
                         if (response.status >= 400 && response.status < 500) break;
                     } catch (_) {}
                     if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
                 }
                 if (this._listenId === listenId) this._historyRecorded = false;
             };
-            send();
+            send().then(recorded => {
+                if (recorded) Alpine.store('library')?.loadHome();
+            });
         },
 
         _resetPlaybackTracking() {
@@ -3073,7 +3075,7 @@ document.addEventListener('alpine:init', () => {
         _artistFederationSource: null,
         _releaseFederationSource: null,
         releaseFederationLoading: false,
-        _activeHash: location.hash || '#artists',
+        _activeHash: location.hash || '#home',
         _scrollPositions: {},
 
         _hashNav: false, // guard against circular hash updates
@@ -3094,7 +3096,7 @@ document.addEventListener('alpine:init', () => {
             // Listen for browser back/forward
             window.addEventListener('hashchange', () => {
                 if (this._hashNav) return;
-                const nextHash = location.hash || '#artists';
+                const nextHash = location.hash || '#home';
                 this._saveScrollPosition(this._activeHash);
                 this._activeHash = nextHash;
                 this._navigateFromHash({ fromHash: true, restoreScroll: true });
@@ -3118,7 +3120,12 @@ document.addEventListener('alpine:init', () => {
         _navigateFromHash(options = {}) {
             if (GUEST) return;
             if (this._hashNav) return;
-            const hash = location.hash || '#artists';
+            const hash = location.hash || '#home';
+            if (hash === '#home') {
+                if (playerOffline()) return this.goArtists(options);
+                this.openCollectionView('home', hash, options);
+                return this.loadHome();
+            }
             if (playerOffline() && (/^#(?:listening|podcasts?|artistfed|releasefed|similar|share)(?:[/?]|$)/.test(hash) ||
                 (hash.startsWith('#search?') && new URLSearchParams(hash.slice(8)).get('mode') === 'lyrics'))) {
                 return this.openCollectionView('offline_unavailable', hash, options);
@@ -3265,6 +3272,28 @@ document.addEventListener('alpine:init', () => {
             this._allLoaded = false;
             this.loading = false;
             this._artistsLoadToken += 1;
+        },
+
+        home: null,
+        homeLoading: false,
+        homeError: false,
+        _homeRequest: 0,
+
+        async loadHome() {
+            if (GUEST || playerOffline() || this.view !== 'home') return;
+            const request = ++this._homeRequest;
+            this.homeLoading = true;
+            this.homeError = false;
+            try {
+                const response = await fetch('/api/player/home');
+                if (!response.ok) throw new Error();
+                const data = await response.json();
+                if (request === this._homeRequest) this.home = data;
+            } catch {
+                if (request === this._homeRequest) this.homeError = true;
+            } finally {
+                if (request === this._homeRequest) this.homeLoading = false;
+            }
         },
 
         goArtists(options = {}) {

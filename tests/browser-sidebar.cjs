@@ -37,7 +37,7 @@ async function checkCollection(browser) {
     const entries = page.locator('.collection-list');
     await entries.getByText(owned.title).waitFor();
     await entries.getByText(saved.title).waitFor();
-    assert.deepEqual(await page.locator('.collection-tabs a').allTextContents(), ['All music', 'Playlists', 'My uploads']);
+    assert.deepEqual(await page.locator('.collection-tabs a').allTextContents(), ['For you', 'All music', 'Playlists', 'My uploads']);
     assert.equal(await page.locator('.collection-tabs [aria-current="page"]').innerText(), 'Playlists');
     assert.deepEqual(await entries.locator('.collection-link').evaluateAll(links => links.map(a => a.hash)),
         ['#playlist/-1', '#playlist/7', '#playlist/9', '#playlist/8']);
@@ -68,7 +68,7 @@ async function checkCollection(browser) {
     await page.goto('http://sidebar.test/#collection?tab=artists');
     await page.waitForURL('**/#followed');
     await entries.getByText(artist.name).waitFor();
-    await page.locator('.sidebar-left a[href="#artists"]').click();
+    await page.locator('.sidebar-left a[href="#home"]').click();
     await Promise.all([
         page.waitForRequest(req => new URL(req.url()).pathname === '/api/player/artists' && new URL(req.url()).searchParams.has('mine')),
         page.getByRole('link', {name:'My uploads', exact:true}).click(),

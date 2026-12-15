@@ -7,11 +7,12 @@ function player(fetchImpl = async () => ({ok:true}), beacon = () => true, guest 
     // Exercise the production methods with audio and network stubs.
     const methods = template.slice(template.indexOf('        _recordHistory(endedReason'), template.indexOf('        _sendNowPlaying()'));
     const audio = {currentTime:60};
-    const context = vm.createContext({GUEST:guest, playerOffline:() => false, audio, fetch:fetchImpl, navigator:{sendBeacon:beacon}, Blob,
+    const library = {refreshes:0, loadHome() { this.refreshes++; }};
+    const context = vm.createContext({Alpine:{store:() => library}, GUEST:guest, playerOffline:() => false, audio, fetch:fetchImpl, navigator:{sendBeacon:beacon}, Blob,
         globalThis:{crypto:{randomUUID:()=> 'uuid'}}, setTimeout: fn => { fn(); }, console});
     vm.runInContext('this.methods = {' + methods + '};', context);
     return Object.assign(context.methods, {
-        currentTrack:{id:8,duration_seconds:180}, _historyTrack:{id:8,duration_seconds:180},
+        library, currentTrack:{id:8,duration_seconds:180}, _historyTrack:{id:8,duration_seconds:180},
         _localSourceTrackId:8, _listenId:'event1', _playbackStartedAt:123456,
         _historyRecorded:false, _listenedSeconds:60, _lastAudioTime:60, isPlaying:true,
     });
@@ -46,6 +47,7 @@ test('failed submission retries the original event even after track changes', as
     p._recordHistory('skipped'); p.currentTrack={id:9}; p._listenId='event2';
     await flush(); assert.equal(calls.length,2); assert.deepEqual(calls[0], calls[1]);
     assert.equal(calls[0].track_id,8);
+    assert.equal(p.library.refreshes,1);
 });
 test('page exit uses beacon and does not duplicate a recorded event', () => {
     const calls=[]; const p=player(()=>assert.fail('unexpected fetch'), (url,blob)=>{calls.push({url,blob});return true;});

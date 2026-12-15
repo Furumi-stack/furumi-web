@@ -1,7 +1,7 @@
 <nav class="music-nav" aria-label="{{ t.player_library }}"
      @click="if (editingPins && $event.target.closest('a[href]') && !$event.ctrlKey && !$event.metaKey && !$event.shiftKey && !$event.altKey) editingPins = false">
     <div class="music-nav-pages">
-        <a href="#artists" :aria-current="['artists','playlists','my_uploads'].includes($store.library.view) ? 'page' : null">
+        <a class="catalog-nav" :href="$store.offline.active ? '#artists' : '#home'" :aria-current="['home','artists','playlists','my_uploads'].includes($store.library.view) ? 'page' : null">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
             <span>{{ t.player_global_library }}</span>
         </a>

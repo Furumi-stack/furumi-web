@@ -40,7 +40,7 @@ const track=id=>({id,title:'Winter song',artists:[{id:1,name:'Artist'}],featured
    assert.equal(queries.length,2,'idle triggers one request');
    const nav=page.locator('.music-nav');
    await nav.getByRole('link',{name:'Catalog',exact:true}).click();
-   await page.waitForFunction(()=>Alpine.store('library').view==='artists');
+   await page.waitForFunction(()=>Alpine.store('library').view==='home');
    await input.click();
    await page.locator('.search-artist-card').waitFor();
    assert.equal(await toggle.getAttribute('aria-pressed'),'true');assert.equal(await input.inputValue(),'new words');
