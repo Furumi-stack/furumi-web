@@ -1318,6 +1318,11 @@
                     <button class="seg-btn" :class="{active: userModalTab === 'activity'}" @click="userModalTab = 'activity'">Activity</button>
                     <button class="seg-btn" :class="{active: userModalTab === 'library'}" @click="userModalTab = 'library'" disabled>Library</button>
                 </div>
+                <span class="user-loading-status" role="status" x-text="userDetailLoading ? 'Loading user statistics…' : ''"></span>
+                <div class="statistics-error" x-show="userDetailError" role="alert">
+                    <span x-text="userDetailError"></span>
+                    <button class="btn" @click="loadUserDetail(activeUserDetail.user)">Retry</button>
+                </div>
                 <div x-show="userModalTab === 'overview'">
                     <section class="user-summary-grid">
                         <div class="user-summary-card">
@@ -1334,13 +1339,17 @@
                         </div>
                         <div class="user-summary-card">
                             <span>Last.fm</span>
-                            <strong x-text="activeUserDetail?.stats.lastfm_connected ? 'connected' : 'not connected'"></strong>
+                            <strong :aria-hidden="userDetailLoading && !activeUserDetail?.stats"
+                                    :class="{'user-placeholder': userDetailLoading && !activeUserDetail?.stats}"
+                                    x-text="activeUserDetail?.stats ? (activeUserDetail.stats.lastfm_connected ? 'connected' : 'not connected') : '—'"></strong>
                         </div>
                     </section>
                     <section class="stats-strip user-stats-grid">
                         <template x-for="cell in userStatCards()" :key="cell.label">
                             <div class="stat-cell">
-                                <div class="stat-value" x-text="cell.display"></div>
+                                <div class="stat-value" :aria-hidden="userDetailLoading && !activeUserDetail?.stats"
+                                     :class="{'user-placeholder': userDetailLoading && !activeUserDetail?.stats}"
+                                     x-text="cell.display"></div>
                                 <div class="stat-label" x-text="cell.label"></div>
                             </div>
                         </template>
@@ -1358,6 +1367,12 @@
                 <div class="toolbar" style="margin:16px 0"><button class="btn primary" @click="openStatistics(activeUserDetail?.user)">Full history and statistics</button><button class="btn" @click="editUser(activeUserDetail?.user)">Edit user</button><button class="btn" @click="deleteUser(activeUserDetail?.user)">Delete user</button></div>
                 <div x-show="userModalTab === 'activity'">
                     <div class="user-activity-list">
+                        <template x-if="userDetailLoading && !activeUserDetail?.stats">
+                            <div class="user-activity-row" aria-hidden="true">
+                                <div class="user-activity-cover"></div>
+                                <div class="user-placeholder"></div>
+                            </div>
+                        </template>
                         <template x-for="play in (activeUserDetail?.recent_plays || [])" :key="play.history_id">
                             <div class="user-activity-row">
                                 <div class="user-activity-cover">
@@ -1379,7 +1394,7 @@
                                 </div>
                             </div>
                         </template>
-                        <div class="empty" x-show="activeUserDetail && (!activeUserDetail.recent_plays || activeUserDetail.recent_plays.length === 0)">No play history for this user yet</div>
+                        <div class="empty" x-show="activeUserDetail?.recent_plays?.length === 0">No play history for this user yet</div>
                     </div>
                 </div>
             </div>
@@ -2114,6 +2129,9 @@ function adminV2() {
         userModalOpen: false,
         userModalTab: 'overview',
         activeUserDetail: null,
+        userDetailRequest: 0,
+        userDetailLoading: false,
+        userDetailError: '',
         reviewFilter: { status: null, search: '' },
         selectedReviewIds: {},
         reviewSelectionScope: 'ids',
@@ -2803,14 +2821,28 @@ function adminV2() {
         async openUser(user) {
             if (!user) return;
             this.userModalTab = 'overview';
-            this.activeUserDetail = { user, stats: {}, recent_plays: [] };
             this.userModalOpen = true;
+            return this.loadUserDetail(user);
+        },
+
+        async loadUserDetail(user) {
+            const request = ++this.userDetailRequest;
+            const previous = this.activeUserDetail;
+            this.activeUserDetail = previous?.user.id === user.id ? { ...previous, user } : { user };
+            this.userDetailLoading = true;
+            this.userDetailError = '';
             try {
-                this.activeUserDetail = await this.request(`${this.apiBase}/users/${user.id}`);
+                const detail = await this.request(`${this.apiBase}/users/${user.id}`);
+                if (request === this.userDetailRequest) this.activeUserDetail = detail;
             } catch (error) {
-                this.showToast(error.message);
+                if (request === this.userDetailRequest) {
+                    this.userDetailError = error.message || 'Could not load user statistics.';
+                }
             } finally {
-                this.icons();
+                if (request === this.userDetailRequest) {
+                    this.userDetailLoading = false;
+                    this.icons();
+                }
             }
         },
 
@@ -4542,17 +4574,18 @@ function adminV2() {
         },
 
         userStatCards() {
-            const stats = this.activeUserDetail?.stats || {};
+            const stats = this.activeUserDetail?.stats;
+            const count = key => stats ? this.fmt(stats[key]) : '—';
             return [
-                { label: 'Plays', display: this.fmt(stats.plays || 0) },
-                { label: 'Completed plays', display: this.fmt(stats.completed_plays || 0) },
-                { label: 'Listened time', display: this.durationApprox(stats.listened_seconds || 0) },
-                { label: 'Liked tracks', display: this.fmt(stats.liked_tracks || 0) },
-                { label: 'Followed artists', display: this.fmt(stats.followed_artists || 0) },
-                { label: 'Own playlists', display: this.fmt(stats.own_playlists || 0) },
-                { label: 'Saved playlists', display: this.fmt(stats.saved_playlists || 0) },
-                { label: 'Uploaded tracks', display: this.fmt(stats.uploaded_tracks || 0) },
-                { label: 'Torrent sessions', display: this.fmt(stats.torrent_sessions || 0) }
+                { label: 'Plays', display: count('plays') },
+                { label: 'Completed plays', display: count('completed_plays') },
+                { label: 'Listened time', display: stats ? this.durationApprox(stats.listened_seconds) : '—' },
+                { label: 'Liked tracks', display: count('liked_tracks') },
+                { label: 'Followed artists', display: count('followed_artists') },
+                { label: 'Own playlists', display: count('own_playlists') },
+                { label: 'Saved playlists', display: count('saved_playlists') },
+                { label: 'Uploaded tracks', display: count('uploaded_tracks') },
+                { label: 'Torrent sessions', display: count('torrent_sessions') }
             ];
         },
 

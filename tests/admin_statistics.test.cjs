@@ -40,3 +40,53 @@ test('opening a user starts full history without an earlier artist selection', (
     assert.equal(a.statisticsSearch, ''); assert.equal(a.statisticsHistoryKind, 'all'); assert.equal(a.statisticsFilter.source, 'all');
     assert.equal(a.statisticsPeriod, 'all'); assert.equal(a.activeView, 'statistics'); assert.equal(a.userModalOpen, false);
 });
+
+test('user card distinguishes loading, failure and a real zero', async () => {
+    const a = app();
+    const user = {id: 1};
+    a.request = async () => { throw new Error('Database unavailable'); };
+    const pending = a.openUser(user);
+    assert.equal(a.userDetailLoading, true);
+    assert.ok(a.userStatCards().every(cell => cell.display === '—'));
+    await pending;
+    assert.equal(a.userDetailLoading, false);
+    assert.equal(a.userDetailError, 'Database unavailable');
+    assert.equal(a.activeUserDetail.recent_plays, undefined);
+    assert.ok(a.userStatCards().every(cell => cell.display === '—'));
+
+    a.request = async () => ({user, stats: {plays: 0}, recent_plays: []});
+    await a.loadUserDetail(user);
+    assert.equal(a.userDetailError, '');
+    assert.equal(a.userStatCards()[0].display, '0');
+});
+
+test('user card preserves same-user data and ignores stale responses', async () => {
+    const a = app();
+    const user = {id: 1};
+    const other = {id: 2};
+    a.request = async () => ({user, stats: {plays: 12, completed_plays: 7, listened_seconds: 90}});
+    await a.openUser(user);
+    const pending = [];
+    a.request = () => new Promise((resolve, reject) => pending.push({resolve, reject}));
+    const refresh = a.openUser(user);
+    assert.equal(a.userStatCards()[0].display, '12');
+    pending[0].reject(new Error('Timeout'));
+    await refresh;
+    assert.equal(a.userStatCards()[1].display, '7');
+    assert.equal(a.userStatCards()[2].display, '1m');
+
+    const late = a.openUser(user);
+    const failed = a.openUser(user);
+    const current = a.openUser(other);
+    assert.equal(a.userStatCards()[0].display, '—');
+    pending[2].reject(new Error('Old failure'));
+    await failed;
+    assert.equal(a.userDetailLoading, true);
+    assert.equal(a.userDetailError, '');
+    pending[3].resolve({user: other, stats: {plays: 42}});
+    await current;
+    pending[1].resolve({user, stats: {plays: 13}});
+    await late;
+    assert.equal(a.activeUserDetail.user.id, 2);
+    assert.equal(a.userStatCards()[0].display, '42');
+});

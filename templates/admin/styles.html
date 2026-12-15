@@ -1922,6 +1922,30 @@ tbody tr:hover {
     white-space: nowrap;
 }
 
+.user-loading-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+
+.user-stats-grid .stat-value, .user-summary-card strong {
+    transition: color 140ms, background-color 140ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .user-stats-grid .stat-value, .user-summary-card strong { transition: none; }
+}
+
+.user-stats-grid .user-placeholder, .user-summary-card .user-placeholder, .user-activity-row .user-placeholder {
+    width: 65%;
+    min-height: 1em;
+    border-radius: 4px;
+    background: var(--bg-elevated);
+    color: transparent;
+}
+
 .user-stats-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
 }

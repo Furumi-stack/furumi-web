@@ -132,6 +132,20 @@ featured credits; the same artist is counted once per event. Existing history
 remains available when its local audio file is deleted. Library and service
 cards show current instance totals, independently of the listening filters.
 
+The Users list, user card and player profile show lifetime play counts.
+Migration `m_0065_add_listening_totals` seeds them from existing events. It
+blocks writes to listening history during the initial backfill. Each new listen
+updates the totals and stores its user and listen IDs in the same transaction.
+Keep `furumusic__listening_totals` and `furumusic__counted_listen` together
+in backups. Removing history leaves totals intact and resending a previously
+counted ID cannot restore the event or increase totals. Deleting the user
+removes both sets of records for that account.
+
+The admin card includes all retained listening time at ingestion. The player
+profile includes only time from qualified plays. Activity, rankings and the
+Statistics page use available history, so they can differ from lifetime totals
+if events have been removed.
+
 Migration `m_0051_add_listen_statistics_indexes` adds time and content indexes.
 The old admin pages and `/admin/debug` are removed; first-run setup remains at
 `/admin/setup`.

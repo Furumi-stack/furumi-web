@@ -3110,7 +3110,27 @@ pub mod db_migrations {
         const OPERATIONS: &'static [Operation] = &[Operation::custom(widen_model_names).build()];
     }
 
+    #[cot::db::migrations::migration_op]
+    async fn add_listening_totals(ctx: migrations::MigrationContext<'_>) -> cot::db::Result<()> {
+        ctx.db.raw(include_str!("listening_totals.sql")).await?;
+        Ok(())
+    }
+
+    #[derive(Debug, Copy, Clone)]
+    pub struct M0065AddListeningTotals;
+    impl migrations::Migration for M0065AddListeningTotals {
+        const APP_NAME: &'static str = "furumusic";
+        const MIGRATION_NAME: &'static str = "m_0065_add_listening_totals";
+        const DEPENDENCIES: &'static [migrations::MigrationDependency] =
+            &[migrations::MigrationDependency::migration(
+                "furumusic",
+                "m_0064_widen_model_names",
+            )];
+        const OPERATIONS: &'static [Operation] = &[Operation::custom(add_listening_totals).build()];
+    }
+
     pub const MIGRATIONS: &[&SyncDynMigration] = &[
+        &M0065AddListeningTotals,
         &M0064WidenModelNames,
         &M0063DownloadHistory,
         &M0062RepairLikeAliases,

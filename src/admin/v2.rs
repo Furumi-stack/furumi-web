@@ -2754,10 +2754,17 @@ struct AdminUserSqlRow {
     is_active: bool,
     local_role: Option<String>,
     sso_role: Option<String>,
+    completed_plays: i64,
     plays: i64,
     listened_seconds: i64,
     last_play_ms: Option<i64>,
 }
+
+const ADMIN_USER_SELECT: &str = "
+    SELECT id, username::text, display_name, email, role::text, is_active, local_role, sso_role,
+           COALESCE(t.plays, 0) AS plays, COALESCE(t.completed_plays, 0) AS completed_plays,
+           (COALESCE(t.listened_ms, 0)::numeric / 1000)::bigint AS listened_seconds, t.last_play_ms
+      FROM furumusic__user u LEFT JOIN furumusic__listening_totals t ON t.user_id = u.id";
 
 async fn load_admin_users_page(
     pool: &PgPool,
@@ -2786,15 +2793,9 @@ async fn load_admin_users_page(
     }
     let total: i64 = count_qb.build_query_scalar().fetch_one(pool).await?;
 
-    let mut qb = QueryBuilder::<Postgres>::new(
-        "SELECT id, username::text, display_name, email, role::text, is_active, local_role, sso_role, \
-         (SELECT COUNT(*) FROM furumusic__listen_event le WHERE le.user_id = furumusic__user.id AND qualified) AS plays, \
-         (SELECT (COALESCE(SUM(listened_ms), 0) / 1000)::bigint FROM furumusic__listen_event le WHERE le.user_id = furumusic__user.id) AS listened_seconds, \
-         (SELECT MAX(started_at_ms) FROM furumusic__listen_event le WHERE le.user_id = furumusic__user.id AND qualified) AS last_play_ms \
-         FROM furumusic__user WHERE 1=1",
-    );
+    let mut qb = QueryBuilder::<Postgres>::new(ADMIN_USER_SELECT);
     if let Some(pattern) = pattern.as_ref() {
-        qb.push(" AND (username ILIKE ");
+        qb.push(" WHERE (username ILIKE ");
         qb.push_bind(pattern);
         qb.push(" OR COALESCE(display_name, '') ILIKE ");
         qb.push_bind(pattern);
@@ -2833,26 +2834,18 @@ async fn load_admin_user_detail(
     pool: &PgPool,
     user_id: i64,
 ) -> anyhow::Result<Option<AdminUserDetailDto>> {
-    let row = sqlx::query_as::<_, AdminUserSqlRow>(
-        "SELECT id, username::text, display_name, email, role::text, is_active, local_role, sso_role, \
-         (SELECT COUNT(*) FROM furumusic__listen_event le WHERE le.user_id = furumusic__user.id AND qualified) AS plays, \
-         (SELECT (COALESCE(SUM(listened_ms), 0) / 1000)::bigint FROM furumusic__listen_event le WHERE le.user_id = furumusic__user.id) AS listened_seconds, \
-         (SELECT MAX(started_at_ms) FROM furumusic__listen_event le WHERE le.user_id = furumusic__user.id AND qualified) AS last_play_ms \
-         FROM furumusic__user WHERE id = $1",
-    )
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await?;
+    let row = sqlx::query_as::<_, AdminUserSqlRow>(&format!("{ADMIN_USER_SELECT} WHERE u.id = $1"))
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await?;
     let Some(row) = row else {
         return Ok(None);
     };
 
     let active = crate::metrics::active_user_last_seen_ms();
+    let completed_plays = row.completed_plays;
     let user = admin_user_row(row, &active, 60_000);
     let (
-        plays,
-        completed_plays,
-        listened_seconds,
         liked_tracks,
         followed_artists,
         own_playlists,
@@ -2861,21 +2854,6 @@ async fn load_admin_user_detail(
         torrent_sessions,
         lastfm_connected,
     ) = tokio::try_join!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM furumusic__listen_event WHERE user_id = $1 AND qualified"
-        )
-        .bind(user_id)
-        .fetch_one(pool),
-        sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM furumusic__listen_event WHERE user_id = $1 AND qualified AND ended_reason = '\"finished\"'"
-        )
-        .bind(user_id)
-        .fetch_one(pool),
-        sqlx::query_scalar::<_, i64>(
-            "SELECT (COALESCE(SUM(listened_ms), 0) / 1000)::bigint FROM furumusic__listen_event WHERE user_id = $1"
-        )
-        .bind(user_id)
-        .fetch_one(pool),
         sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM furumusic__user_liked_track WHERE user_id = $1"
         )
@@ -2915,11 +2893,10 @@ async fn load_admin_user_detail(
     let recent_plays = load_admin_user_recent_plays(pool, user_id, 30).await?;
 
     Ok(Some(AdminUserDetailDto {
-        user,
         stats: AdminUserStatsDto {
-            plays,
+            plays: user.plays,
             completed_plays,
-            listened_seconds,
+            listened_seconds: user.listened_seconds,
             liked_tracks,
             followed_artists,
             own_playlists,
@@ -2928,6 +2905,7 @@ async fn load_admin_user_detail(
             torrent_sessions,
             lastfm_connected,
         },
+        user,
         recent_plays,
     }))
 }

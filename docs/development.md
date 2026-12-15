@@ -99,6 +99,14 @@ unauthorized track substitution, and desktop/mobile player behavior.
 
 ## Statistics tests
 
+Run the lifetime counter migration test against a disposable PostgreSQL
+database. It exercises backfill, history deletion, vacuum, rollback, replay
+and account removal.
+
+```bash
+psql "$FURU_STATISTICS_TEST_DATABASE_URL" -X -f tests/listening_totals.sql
+```
+
 ```bash
 node --test tests/*.test.cjs
 cargo test admin:: -- --skip postgres_statistics_drilldown_and_pagination

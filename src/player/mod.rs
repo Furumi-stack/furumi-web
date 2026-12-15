@@ -1757,24 +1757,15 @@ async fn me_handler(
             .await
             .map_err(|e| cot::Error::internal(e.to_string()))?;
 
-    let plays: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM furumusic__listen_event
-          WHERE user_id = $1 AND qualified = true",
+    let (plays, listened_seconds) = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT plays, (qualified_ms::numeric / 1000)::bigint
+           FROM furumusic__listening_totals WHERE user_id = $1",
     )
     .bind(user.id)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
-    .map_err(|e| cot::Error::internal(e.to_string()))?;
-
-    let listened_seconds: Option<i64> = sqlx::query_scalar(
-        "SELECT (COALESCE(SUM(listened_ms), 0) / 1000)::bigint
-           FROM furumusic__listen_event
-          WHERE user_id = $1 AND qualified = true",
-    )
-    .bind(user.id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| cot::Error::internal(e.to_string()))?;
+    .map_err(|e| cot::Error::internal(e.to_string()))?
+    .unwrap_or_default();
 
     Json(UserProfile {
         id: user.id,
@@ -1783,8 +1774,8 @@ async fn me_handler(
         stats: UserStats {
             liked_tracks: liked_tracks.0,
             playlists: playlists.0,
-            plays: plays.0,
-            listened_minutes: listened_seconds.unwrap_or(0) / 60,
+            plays,
+            listened_minutes: listened_seconds / 60,
         },
     })
     .into_response()
