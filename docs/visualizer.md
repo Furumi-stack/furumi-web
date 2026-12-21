@@ -12,11 +12,14 @@ available viewport.
 
 **Maze** is a first-person WebGL visualization. A track key seeds eight worlds: neon city,
 Egyptian tomb, forest, ice, volcanic forge, shrine, reef and orbit. Passages, stairways,
-bridges and turns connect them. Zone palettes blend with album colors, and animated wall
-signs and floor lettering display timed lyrics or the track title alongside album art and
-audio-reactive geometry. A portal connects successive tracks. Local playback adapts the
-running pace slightly to the estimated beat when reliable. A controller follows the playback
-clock with a decorative pulse. Reduced motion keeps the camera still and updates the signs.
+bridges, vaulted halls and panoramic chambers connect them. Zone palettes blend with album
+colors. Procedural materials, directional lighting, fog and low-resolution bloom illuminate
+the geometry. Animated wall signs, floating lettering and floor inlays display timed lyrics
+alongside a persistent, legible lyric and album caption. The route occasionally reveals
+morphing frogs or rotating geckos. A kaleidoscopic portal connects successive tracks. Local
+playback gently adapts the camera pace to the estimated beat when reliable. A controller
+follows the playback clock with a decorative pulse. Reduced motion keeps the camera still
+and updates the signs.
 
 ## Boundary
 
@@ -60,7 +63,9 @@ disposes the iframe. The player owns the media element's audio output across the
 WebGL scenes create the renderer in `create(env)` and return its context as `scene.gl`.
 The runner passes this context to `frame`, caps the drawing buffer at 0.95 megapixels on
 coarse pointers and 1.8 megapixels elsewhere, and puts the debug HUD on a separate canvas.
-Maze batches two reusable sections into at most two draws plus a transition pass. The player
+Maze batches two reusable sections into at most two geometry draws plus a transition pass.
+A quarter-resolution bright pass and a full-resolution composite add bloom and the lyric
+caption. No physics, shadow maps or downloaded scene textures are required. The player
 returns to Lyrics if WebGL is unavailable or the context is lost.
 
 The Maze bundle includes the local OGL 1.0.11 subset in `src/player/vendor` (Unlicense).

@@ -41,11 +41,12 @@ async function run(page, webgl1) {
         const pictures = new Set(), zones = new Set();
         frame(0);
         const first=signature();
+        const worldDuration=20/2.6;
         for (let i=0; i<8; i++) {
-            frame(i*5+.78);
+            frame(i*worldDuration+.78);
             pictures.add(signature());
             zones.add(scene.stats().split(' ')[1]);
-            frame(i*5+4.8); // Mid-corner, with a second world visible.
+            frame((i+1)*worldDuration-.18); // Near the exit, with a second world visible.
             if (draws!==2) throw Error('Missing exit passage at turn '+i);
         }
         frame(0);
