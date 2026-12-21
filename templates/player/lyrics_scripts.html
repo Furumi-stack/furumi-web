@@ -9,7 +9,12 @@ document.addEventListener('alpine:init', () => {
         lines:[], active:-1, loading:false, error:false, generation:0, copyResult:'',
         loadedKey:null, holdUntil:0, previousFocus:null, previousOverflow:'', alignOnOpen:false,
         captionKey:'', captionLines:[], view:'lyrics', vizLoading:false, awake:false, immersive:false, nativeFullscreen:false,
-        init() { try { this.view = localStorage.getItem('furumi.lyrics.view') || 'lyrics'; } catch { /* storage may be unavailable */ } },
+        init() {
+            try {
+                const saved = localStorage.getItem('furumi.lyrics.view');
+                this.view = saved === 'viz:maze' ? 'viz:cinema' : saved || 'lyrics';
+            } catch { /* storage may be unavailable */ }
+        },
         text(key) {
             const labels={lyrics:['Lyrics','Текст песни'],available:['Available · view','Есть · посмотреть'],unavailable:['Not available','Нет текста'],
                 loading:['Loading lyrics…','Загрузка текста…'],missing:['No lyrics for this track yet.','Для этого трека текста пока нет.'],

@@ -3,7 +3,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const fs=require('node:fs'),assert=require('node:assert/strict');
 const html=fs.readFileSync('target/podcast-player-fixture.html','utf8');
 const vizBundle=fs.readFileSync('target/player-typeset.js','utf8');
-const mazeBundle=fs.readFileSync('target/player-maze.js','utf8');
+const cinemaBundle=fs.readFileSync('target/player-cinema.js','utf8');
 const inspectSession=`
 const mountForTest=FurumiViz.mount;
 FurumiViz.mount=(...args)=>{
@@ -108,9 +108,9 @@ async function checkFullscreen(page,touch,view) {
    await page.route('**/*',async route=>{
     const u=new URL(route.request().url());
     if(u.hostname==='lyrics-ui.test'&&u.pathname==='/') return route.fulfill({contentType:'text/html',body:html});
-    if(u.pathname==='/player-viz/typeset.js' || u.pathname==='/player-viz/maze.js'){
+    if(u.pathname==='/player-viz/typeset.js' || u.pathname==='/player-viz/cinema.js'){
      loads++; if(holdViz)await holdViz;
-     const bundle=u.pathname.endsWith('/maze.js')?mazeBundle:vizBundle;
+     const bundle=u.pathname.endsWith('/cinema.js')?cinemaBundle:vizBundle;
      return route.fulfill({status:failViz?503:200,contentType:'text/javascript',body:failViz?'':bundle+inspectSession});
     }
     if(u.pathname==='/api/player/lyrics/1'){
@@ -179,13 +179,13 @@ async function checkFullscreen(page,touch,view) {
    assert.equal(await dialog.getAttribute('data-view'),'viz');
    assert.ok(await viewButton.evaluate(el=>el===document.activeElement));
    await page.waitForFunction(()=>window.lyricsRunner?.f.n>0);
-   for(const name of ['Maze','Typeset']){
+   for(const name of ['Cinema','Typeset']){
     await activate(viewButton);
     await activate(dialog.getByRole('option',{name:'Visualizer · '+name,exact:true}));
     await page.waitForFunction(id=>window.lyricsRunner?.sceneId===id && lyricsRunner.f.n>0,name.toLowerCase());
     assert.equal(await page.locator('.lyrics-viz canvas').count(),1);
-    assert.equal(await page.evaluate(()=>!!lyricsRunner.scene.gl),name==='Maze');
-    if(name==='Maze'){
+    assert.equal(await page.evaluate(()=>!!lyricsRunner.scene.gl),name==='Cinema');
+    if(name==='Cinema'){
      assert.equal(await page.evaluate(()=>lyricsRunner.ctx.getError()),0);
      assert.equal(await page.evaluate(()=>lyricsRunner.f.reduced),true);
     }

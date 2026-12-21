@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.17.4 — 2026-12-21
+
+- Cinema replaces Maze with a rainy night in the city, cutting between a busy crossing,
+  a vending machine, a railway platform, a record shop and a rooftop.
+- Animated billboards show album art, artist names and synchronized lyrics. The camera
+  and street traffic follow playback, including when you seek.
+
 ## v0.17.3 — 2026-12-21
 
 - Maze adds a first-person WebGL visualization with eight procedural worlds, rapid turns,

@@ -10,16 +10,16 @@ The full-screen button hides the controls in either view. Tap to reveal them, th
 button to exit. Escape also returns to the player. Browsers without element fullscreen use the
 available viewport.
 
-**Maze** is a first-person WebGL visualization. A track key seeds eight worlds: neon city,
-Egyptian tomb, forest, ice, volcanic forge, shrine, reef and orbit. Passages, stairways,
-bridges, vaulted halls and panoramic chambers connect them. Zone palettes blend with album
-colors. Procedural materials, directional lighting, fog and low-resolution bloom illuminate
-the geometry. Animated wall signs, floating lettering and floor inlays display timed lyrics
-alongside a persistent, legible lyric and album caption. The route occasionally reveals
-morphing frogs or rotating geckos. A kaleidoscopic portal connects successive tracks. Local
-playback gently adapts the camera pace to the estimated beat when reliable. A controller
-follows the playback clock with a decorative pulse. Reduced motion keeps the camera still
-and updates the signs.
+**Cinema** cuts between a rainy intersection, a vending machine outside a ramen bar,
+a railway platform, a record shop and a rooftop. A track key selects the order of the
+locations, vehicle colours and crowd details. The playhead drives the camera, traffic
+lights, trains and character animation so that seeking restores the scene. The shot
+sequence changes on subsequent 80-second reels. Reduced motion holds a still shot.
+
+Timed lyrics appear on the asphalt, in subtitles and on animated billboards alongside
+the current title, artist and artwork. The record label and sleeves also use album art.
+Tracks without artwork get a procedural record design. Audio levels and beat pulses
+drive meters, lighting and the camera's slight change in focal length.
 
 ## Boundary
 
@@ -63,12 +63,13 @@ disposes the iframe. The player owns the media element's audio output across the
 WebGL scenes create the renderer in `create(env)` and return its context as `scene.gl`.
 The runner passes this context to `frame`, caps the drawing buffer at 0.95 megapixels on
 coarse pointers and 1.8 megapixels elsewhere, and puts the debug HUD on a separate canvas.
-Maze batches two reusable sections into at most two geometry draws plus a transition pass.
-A quarter-resolution bright pass and a full-resolution composite add bloom and the lyric
-caption. No physics, shadow maps or downloaded scene textures are required. The player
+Cinema draws only the current set. The crossing uses instanced vehicles and pedestrians.
+A reduced-resolution mirror pass supplies wet reflections, with quarter-resolution bloom
+and a full-resolution composite for rain, grain and captions. Signs and buildings share
+a procedural atlas. No physics, shadow maps or downloaded scenery are required. The player
 returns to Lyrics if WebGL is unavailable or the context is lost.
 
-The Maze bundle includes the local OGL 1.0.11 subset in `src/player/vendor` (Unlicense).
+The Cinema bundle includes the local OGL 1.0.11 subset in `src/player/vendor` (Unlicense).
 To regenerate it, bundle `export { Renderer, Program, Texture, Geometry } from 'ogl';` with
 esbuild 0.27.3 using `--bundle --minify --format=iife --global-name=OGL --target=es2019`.
 
@@ -125,6 +126,6 @@ python3 tests/visualizer-demo/serve.py        # http://localhost:8765/?vizdebug=
 ```
 
 The stand serves the real rendered player page with a mock API, a synthesized 124 BPM track, a generated
-cover and timed lyrics. Open [Maze](http://localhost:8765/?view=viz:maze) and press **Start demo**.
+cover and timed lyrics. Open [Cinema](http://localhost:8765/?view=viz:cinema) and press **Start demo**.
 The next-track button switches to a second arrangement without lyrics or cover art.
 **Own audio** plays a local file instead.

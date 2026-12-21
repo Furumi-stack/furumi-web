@@ -166,7 +166,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send(404, b'', 'text/plain')
     def do_GET(self):
         path = self.path.split('?')[0]
-        if path in ('/player-viz/typeset.js', '/player-viz/maze.js'):
+        if path in ('/player-viz/typeset.js', '/player-viz/cinema.js'):
             with open(os.path.join(ROOT, 'target', 'player-' + os.path.basename(path)), 'rb') as asset:
                 return self.send(200, asset.read(), 'text/javascript; charset=utf-8')
         if path == '/':

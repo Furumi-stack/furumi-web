@@ -319,9 +319,9 @@ impl App for FuruApp {
             Route::with_handler_and_name("/offline-catalog.js", get(offline::catalog), "offline_catalog"),
             Route::with_handler_and_name("/player-viz/typeset.js", get(offline::typeset), "player_viz_typeset"),
             Route::with_handler_and_name(
-                "/player-viz/maze.js",
-                get(offline::maze),
-                "player_viz_maze",
+                "/player-viz/cinema.js",
+                get(offline::cinema),
+                "player_viz_cinema",
             ),
             Route::with_handler_and_name("/offline-probe", get(offline::probe), "offline_probe"),
             Route::with_handler_and_name("/player.webmanifest", get(offline::manifest), "player_manifest"),

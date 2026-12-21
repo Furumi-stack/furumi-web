@@ -4,7 +4,7 @@ importScripts('/offline-catalog.js');
 const CACHE = 'furumusic-player-shell-v1';
 const SETTINGS = '/__furumusic_offline__/settings';
 const SHELL = '/__furumusic_offline__/player';
-const ASSETS = ['/player.webmanifest', '/player-icon.svg', '/player-viz/typeset.js', '/player-viz/maze.js'];
+const ASSETS = ['/player.webmanifest', '/player-icon.svg', '/player-viz/typeset.js', '/player-viz/cinema.js'];
 const ACCOUNT = 'X-Furumusic-Player-Account';
 const ORIGIN = self.location.origin;
 const BINDINGS = '/__furumusic_offline__/client/';

@@ -9,12 +9,12 @@ pub(crate) const TYPESET: &str = concat!(
     "\n",
     include_str!("../templates/player/viz/typeset.js")
 );
-pub(crate) const MAZE: &str = concat!(
+pub(crate) const CINEMA: &str = concat!(
     include_str!("../templates/player/viz/engine.js"),
     "\n",
     include_str!("player/vendor/ogl-1.0.11.min.js"),
     "\n",
-    include_str!("../templates/player/viz/maze.js")
+    include_str!("../templates/player/viz/cinema.js")
 );
 
 fn asset(content_type: &'static str, body: &'static str) -> cot::Result<Response<Body>> {
@@ -48,8 +48,8 @@ pub(crate) async fn typeset() -> cot::Result<Response<Body>> {
     asset("text/javascript; charset=utf-8", TYPESET)
 }
 
-pub(crate) async fn maze() -> cot::Result<Response<Body>> {
-    asset("text/javascript; charset=utf-8", MAZE)
+pub(crate) async fn cinema() -> cot::Result<Response<Body>> {
+    asset("text/javascript; charset=utf-8", CINEMA)
 }
 
 pub(crate) async fn manifest() -> cot::Result<Response<Body>> {

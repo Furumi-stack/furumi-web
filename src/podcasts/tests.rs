@@ -40,7 +40,7 @@ fn renders_podcast_navigation_and_views() {
     );
     if std::env::var_os("FURU_PODCAST_RENDER_FIXTURE").is_some() {
         std::fs::write("target/player-typeset.js", crate::offline::TYPESET).unwrap();
-        std::fs::write("target/player-maze.js", crate::offline::MAZE).unwrap();
+        std::fs::write("target/player-cinema.js", crate::offline::CINEMA).unwrap();
         std::fs::write("target/podcast-player-fixture.html", html).unwrap();
         let shared = crate::player::PlayerPageTemplate {
             guest: true,
