@@ -106,12 +106,12 @@ document.addEventListener('alpine:init', () => {
         // Runs inside the click that chose the view, so the audio graph may start on iOS.
         syncViz() {
             if (!this.visible || !this.isViz()) { this.disposeViz(true); return; }
-            const id = this.view.slice(4), canvas = document.querySelector('.lyrics-viz');
-            if (!canvas || vizSession?.id === id) return;
+            const id = this.view.slice(4), surface = document.querySelector('.lyrics-viz');
+            if (!surface || vizSession?.id === id) return;
             this.disposeViz();
-            const dialog = canvas.closest('.lyrics-dialog');
+            const dialog = surface.closest('.lyrics-dialog');
             this.vizLoading = true;
-            vizSession = PlayerVisualizations.mount(id, canvas, window.furumiAudio, () => this.vizSource(), {
+            vizSession = PlayerVisualizations.mount(id, surface, window.furumiAudio, () => this.vizSource(), {
                 header: dialog.querySelector('.lyrics-header'), footer: dialog.querySelector('.lyrics-footer'),
                 menu: dialog.querySelector('.lyr-menu'),
             }, () => { this.vizLoading = false; }, error => {
@@ -124,9 +124,9 @@ document.addEventListener('alpine:init', () => {
             clearTimeout(releaseCanvas);
             vizSession?.destroy(); vizSession = null;
             vizTrack = null; vizSource.lyrics = null; this.vizLoading = false;
-            const canvas = document.querySelector('.lyrics-viz');
-            if (!canvas) return;
-            const clear = () => { canvas.width = canvas.height = 1; };
+            const surface = document.querySelector('.lyrics-viz');
+            if (!surface) return;
+            const clear = () => surface.replaceChildren();
             if (fade) releaseCanvas = setTimeout(clear, 150);
             else clear();
         },

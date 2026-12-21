@@ -16,7 +16,7 @@ BEAT = 60.0 / BPM
 BAR = BEAT * 4
 DURATION = BAR * BARS
 
-def synth():
+def synth(transpose=1.0):
     rnd = random.Random(7)
     n = int(DURATION * RATE) + RATE
     mix = array.array('f', [0.0]) * n
@@ -48,7 +48,7 @@ def synth():
     for bar in range(BARS):
         t0 = bar * BAR
         section = 0 if bar < 4 else 1 if bar < 12 else 2 if bar < 16 else 1 if bar < 28 else 3
-        root = bass_roots[(bar // 2) % 4]
+        root = bass_roots[(bar // 2) % 4] * transpose
         for beat in range(4):
             tb = t0 + beat * BEAT
             if section >= 1 and not (section == 2 and beat == 3 and bar % 2): add(kick, tb, 0.95)
@@ -120,16 +120,22 @@ BOOT = r'''
 <script>
 (() => {
   const track = %TRACK%;
-  const begin = async src => {
+  const begin = async file => {
     const player = Alpine.store('player');
-    if (src) track.stream_url = src;
-    await player.play(track);
-    Alpine.store('lyrics').open(track, true);
+    if (file) {
+      player.play({...track, id:3, content_id:'local', title:file.name, artists:[], cover_url:'', stream_url:URL.createObjectURL(file)});
+    } else {
+      // The transport can cross into a second world even without a library.
+      player.repeatMode = 'all';
+      Alpine.store('queue').playRelease([track, {...track, id:2, content_id:'b3:'+'1'.repeat(64),
+        title:'Solar Echo', cover_url:'', stream_url:'/mock/echo.wav'}], 0);
+    }
+    Alpine.store('lyrics').open(player.currentTrack, true);
     Alpine.store('lyrics').setView(new URLSearchParams(location.search).get('view') || 'viz:typeset');
     document.getElementById('demo-bar').remove();
   };
   document.getElementById('demo-start').onclick = () => begin();
-  document.getElementById('demo-file').onchange = event => { const f = event.target.files[0]; if (f) begin(URL.createObjectURL(f)); };
+  document.getElementById('demo-file').onchange = event => { const f = event.target.files[0]; if (f) begin(f); };
   const q = new URLSearchParams(location.search);
   if (q.has('autostart')) {
     // Unattended runs (headless screenshots) have no user gesture: pretend there is one.
@@ -148,16 +154,20 @@ BOOT = r'''
 '''
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    wav = None; png = None
+    wav = None; echo = None; png = None
     def log_message(self, *args): pass
     def send(self, code, body, ctype, extra=None):
         self.send_response(code); self.send_header('Content-Type', ctype); self.send_header('Content-Length', str(len(body)))
         for k, v in (extra or {}).items(): self.send_header(k, v)
         self.end_headers(); self.wfile.write(body)
+    def do_POST(self):
+        if self.path.startswith('/api/'):
+            return self.send(200, b'{}', 'application/json')
+        self.send(404, b'', 'text/plain')
     def do_GET(self):
         path = self.path.split('?')[0]
-        if path == '/player-viz/typeset.js':
-            with open(os.path.join(ROOT, 'target', 'player-typeset.js'), 'rb') as asset:
+        if path in ('/player-viz/typeset.js', '/player-viz/maze.js'):
+            with open(os.path.join(ROOT, 'target', 'player-' + os.path.basename(path)), 'rb') as asset:
                 return self.send(200, asset.read(), 'text/javascript; charset=utf-8')
         if path == '/':
             fixture = os.path.join(ROOT, 'target', 'podcast-player-fixture.html')
@@ -168,15 +178,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             html = html.replace('</body>', boot + '</body>') if '</body>' in html else html + boot
             return self.send(200, html.encode(), 'text/html; charset=utf-8', {'Cache-Control': 'no-store'})
         if path == '/mock/cover.png': return self.send(200, Handler.png, 'image/png')
-        if path == '/mock/track.wav':
-            data, rng = Handler.wav, self.headers.get('Range')
+        if path in ('/mock/track.wav', '/mock/echo.wav'):
+            data = Handler.wav if path == '/mock/track.wav' else Handler.echo
+            rng = self.headers.get('Range')
             if rng and (m := re.match(r'bytes=(\d*)-(\d*)', rng)):
                 start = int(m.group(1) or 0); end = int(m.group(2)) if m.group(2) else len(data) - 1
                 end = min(end, len(data) - 1)
                 return self.send(206, data[start:end + 1], 'audio/wav', {'Content-Range': 'bytes %d-%d/%d' % (start, end, len(data)), 'Accept-Ranges': 'bytes'})
             return self.send(200, data, 'audio/wav', {'Accept-Ranges': 'bytes'})
-        if path.startswith('/api/player/lyrics/'):
+        if path == '/api/player/lyrics/1':
             return self.send(200, json.dumps({'content_id': TRACK['content_id'], 'versions': [{'id': 'timed', 'label': 'Synced', 'synced_lrc': lrc(), 'source': 'lrclib'}]}).encode(), 'application/json')
+        if path.startswith('/api/player/lyrics/'):
+            return self.send(200, b'{"versions":[]}', 'application/json')
         if path.startswith('/api/'): return self.send(200, b'[]', 'application/json')
         self.send(404, b'', 'text/plain')
 
@@ -185,6 +198,6 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 if __name__ == '__main__':
     print('synthesizing %.0f s track...' % DURATION, flush=True)
-    Handler.wav = synth(); Handler.png = cover()
+    Handler.wav = synth(); Handler.echo = synth(1.5); Handler.png = cover()
     print('ready: http://localhost:%d/  (add ?vizdebug=1 for the stats HUD)' % PORT, flush=True)
     Server(('127.0.0.1', PORT), Handler).serve_forever()

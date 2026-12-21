@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.17.3 — 2026-12-21
+
+- Maze adds a first-person WebGL visualization with eight procedural worlds, rapid turns,
+  animated lyrics on walls and floors, and music-reactive lighting.
+- Maze loads on selection, works offline, adapts its rendering resolution and supports reduced motion.
+- The catalog opens on For you with recent plays and personalized track suggestions.
+- Lifetime listening totals survive history resets, and the admin dashboard distinguishes unavailable statistics from zero.
+
 ## v0.17.2 — 2026-12-10
 
 - Typeset keeps a continuous, borderless progress rail, with compact timestamps and a larger clock that fills from left to right.

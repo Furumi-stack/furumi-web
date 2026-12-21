@@ -4,8 +4,8 @@
  * Boundary: the platform owns audio capture, analysis, timing, canvas sizing,
  * frame pacing, adaptive quality and track/lyrics bookkeeping. A visualization
  * owns everything it draws. It receives one reusable `Frame` object per tick
- * (no per-frame allocation) and a 2D canvas context, and can do whatever it
- * wants with them.
+ * (no per-frame allocation) and a 2D canvas context by default. WebGL scenes
+ * create their own renderer and expose its context as scene.gl.
  *
  *   FurumiViz.register({ id, name:{en,ru}, create(env) -> scene })
  *   scene = { resize(w,h,dpr,f), onTrack(f)?, frame(ctx,f), dispose()? }
@@ -377,7 +377,7 @@ class Runner {
         this.tap = new AudioTap(element, outputFor);
         this.f = createFrame();
         this.f.audio = this.tap.audio;
-        this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+        this.ctx = null;
         this.scene = null; this.sceneId = '';
         this.raf = 0; this.last = 0; this.running = false;
         this.pos = 0; this.lyricsRef = null; this.trackKey = null; this.ema = 1 / 60; this.slow = 0; this.fast = 0;
@@ -398,11 +398,21 @@ class Runner {
         const def = scenes.get(id);
         this.sceneId = id;
         this.scene = def ? def.create({ canvas: this.canvas, util, tap: this.tap }) : null;
+        this.ctx = this.scene?.gl || this.canvas.getContext('2d', { alpha: false, desynchronized: true });
+        if (!this.ctx) throw Error('Visualization context unavailable');
+        if (this.f.debug && this.scene?.gl && !this.hud) {
+            const overlay = this.doc.createElement('canvas');
+            overlay.width = 274; overlay.height = 96;
+            overlay.style.cssText = 'position:absolute;left:0;pointer-events:none';
+            this.canvas.after(overlay);
+            this.hud = overlay.getContext('2d');
+        }
         this.pendingResize = true; this.sizeNow(true);
         this.trackKey = null;                       // re-announce the track to the new scene
     }
     arm() { if (!this.source()?.remote) this.tap.start(); }
-    start(id) {
+    start(id, failed) {
+        this.failed = failed;
         this.arm();
         this.setScene(id);
         this.wanted = true;
@@ -414,6 +424,7 @@ class Runner {
     destroy() {
         this.stop();
         this.scene?.dispose?.(); this.scene = null;
+        this.hud?.canvas.remove(); this.hud = null;
         this.resizeObserver.disconnect();
         this.doc.removeEventListener('visibilitychange', this.onVisibility);
         this.cancelCover();
@@ -431,7 +442,10 @@ class Runner {
         const coarse = this.host.matchMedia('(pointer: coarse)').matches;
         // Fill-rate is the mobile bottleneck; ease the backing store down as quality drops.
         const dpr = Math.min(this.host.devicePixelRatio || 1, coarse ? 2 : 2.5) * (f.quality < 0.55 ? 0.6 : f.quality < 0.8 ? 0.8 : 1);
-        const d = Math.max(1, Math.round(dpr * 4) / 4);
+        // A 3D scene can render below CSS resolution on large/slow displays.
+        const d = this.scene?.gl
+            ? Math.min(dpr, Math.sqrt((coarse ? 950000 : 1800000) / (w * h))) * Math.sqrt(f.quality)
+            : Math.max(1, Math.round(dpr * 4) / 4);
         const {header, footer, menu} = this.controls;
         const top = Math.min(h, (header?.offsetHeight || 0) + 10);
         const bottom = Math.max(top, h - (footer?.offsetHeight || 0) - 10);
@@ -443,9 +457,10 @@ class Runner {
         const resized = force || w !== this.cssW || h !== this.cssH || d !== f.dpr;
         if (!resized && top === f.stage.top && bottom === f.stage.bottom) return;
         f.stage.top = top; f.stage.bottom = bottom;
+        if (this.hud) this.hud.canvas.style.top = top + 'px';
         this.cssW = w; this.cssH = h; f.w = w; f.h = h; f.dpr = d;
         if (resized) {
-            this.canvas.width = Math.round(w * d); this.canvas.height = Math.round(h * d);
+            this.canvas.width = Math.max(1, Math.round(w * d)); this.canvas.height = Math.max(1, Math.round(h * d));
         }
         this.scene?.resize?.(w, h, d, f);
     }
@@ -464,10 +479,18 @@ class Runner {
         this.gather(dt);
         const started = performance.now();
         const ctx = this.ctx;
-        ctx.setTransform(f.dpr, 0, 0, f.dpr, 0, 0);
-        try { this.scene?.frame(ctx, f); } catch (error) { console.error('visualization failed', error); this.scene = null; }
+        try {
+            if (!this.scene?.gl) ctx.setTransform(f.dpr, 0, 0, f.dpr, 0, 0);
+            this.scene?.frame(ctx, f);
+        } catch (error) {
+            this.stop();
+            if (this.failed) this.failed(error);
+            else console.error('visualization failed', error);
+            return;
+        }
+        if (!f.n && !f.reduced) this.canvas.animate?.([{opacity:0}, {opacity:1}], 150);
         this.cost = this.cost ? this.cost * 0.9 + (performance.now() - started) * 0.1 : performance.now() - started;
-        if (f.debug) this.drawHud(ctx);
+        if (f.debug && (this.hud || !this.scene?.gl)) this.drawHud(this.hud || ctx);
         f.n++;
     }
 
@@ -559,6 +582,7 @@ class Runner {
     drawHud(ctx) {
         const f = this.f, a = f.audio;
         ctx.setTransform(1, 0, 0, 1, 0, 0);
+        if (this.hud) ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
         ctx.globalAlpha = 1;
         ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(8, 8, 260, 82);
         ctx.fillStyle = '#9fffd0'; ctx.font = '12px ui-monospace,Menlo,monospace';

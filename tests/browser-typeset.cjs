@@ -24,7 +24,7 @@ async function exercise(page, handoff) {
         const canvas = document.querySelector('canvas');
         const controls = Object.fromEntries(['header','footer','menu'].map(id => [id,document.getElementById(id)]));
         const runner = FurumiViz.mount(canvas, new Audio(), () => ({}), controls);
-        const {f, ctx} = runner;
+        const {f} = runner;
         const art = new Image();
         art.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="magenta"/></svg>';
         await art.decode();
@@ -35,6 +35,7 @@ async function exercise(page, handoff) {
         f.lyrics.has = true;
         f.dt = .25;
         runner.setScene('typeset');
+        const {ctx} = runner;
         runner.scene.onTrack(f);
 
         const audio = f.audio;

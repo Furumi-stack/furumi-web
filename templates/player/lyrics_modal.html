@@ -10,7 +10,7 @@
                  @pointermove="if(!$store.lyrics.immersive) $store.lyrics.wake()" @pointerdown.capture="if(!$store.lyrics.immersive) $store.lyrics.wake(true)"
                  @click.capture="$store.lyrics.tapLayer($event)"
                  x-effect="$store.lyrics.tick($store.player.currentTrack,$store.player.currentTime)">
-            <canvas class="lyrics-viz" aria-hidden="true"></canvas>
+            <div class="lyrics-viz" aria-hidden="true"></div>
             <div class="lyrics-viz-loading" x-cloak x-show="$store.lyrics.vizLoading" role="status">
                 <span class="loading-label" x-text="$store.lyrics.text('loadingViz')"></span>
                 <span class="skeleton-bar" aria-hidden="true"></span>

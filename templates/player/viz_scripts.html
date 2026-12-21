@@ -1,7 +1,10 @@
 <script>
 // Scene code runs in a disposable realm. Only the player's audio output survives a view change.
 window.PlayerVisualizations = (() => {
-    const scenes = [{id:'typeset', name:{en:'Typeset', ru:'Типографика'}, url:'/player-viz/typeset.js'}];
+    const scenes = [
+        {id:'typeset', name:{en:'Typeset', ru:'Типографика'}, url:'/player-viz/typeset.js'},
+        {id:'maze', name:{en:'Maze', ru:'Лабиринт'}, url:'/player-viz/maze.js'},
+    ];
     const outputs = new WeakMap();
     function outputFor(element) {
         if (!element) return null;
@@ -24,12 +27,17 @@ window.PlayerVisualizations = (() => {
         } catch { ctx?.close().catch(() => {}); return null; }
     }
 
-    function mount(id, canvas, element, source, controls, ready, failed) {
+    function mount(id, surface, element, source, controls, ready, failed) {
         const scene = scenes.find(item => item.id === id);
+        // A canvas keeps its first context type for its entire lifetime.
+        const canvas = document.createElement('canvas');
+        surface.replaceChildren(canvas);
+        const lost = () => failed(Error('WebGL context lost'));
+        canvas.addEventListener('webglcontextlost', lost);
         const realm = document.createElement('iframe');
         realm.hidden = true; realm.tabIndex = -1; realm.setAttribute('aria-hidden','true');
         realm.className = 'viz-runtime';
-        canvas.after(realm);
+        surface.after(realm);
         const script = realm.contentDocument.createElement('script');
         let runner = null;
         const session = {
@@ -40,6 +48,7 @@ window.PlayerVisualizations = (() => {
             },
             destroy() {
                 script.onload = script.onerror = null;
+                canvas.removeEventListener('webglcontextlost', lost);
                 try { runner?.destroy(); }
                 finally { runner = null; realm.remove(); }
             },
@@ -49,7 +58,7 @@ window.PlayerVisualizations = (() => {
                 const api = realm.contentWindow.FurumiViz;
                 if (!api?.has(id)) throw Error('Missing visualization: ' + id);
                 runner = api.mount(canvas, element, source, controls, outputFor);
-                runner.start(id);
+                runner.start(id, failed);
                 ready();
             } catch (error) { failed(error); }
         };

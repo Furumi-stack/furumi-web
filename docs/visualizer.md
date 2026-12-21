@@ -10,6 +10,14 @@ The full-screen button hides the controls in either view. Tap to reveal them, th
 button to exit. Escape also returns to the player. Browsers without element fullscreen use the
 available viewport.
 
+**Maze** is a first-person WebGL visualization. A track key seeds eight worlds: neon city,
+Egyptian tomb, forest, ice, volcanic forge, shrine, reef and orbit. Passages, stairways,
+bridges and turns connect them. Zone palettes blend with album colors, and animated wall
+signs and floor lettering display timed lyrics or the track title alongside album art and
+audio-reactive geometry. A portal connects successive tracks. Local playback adapts the
+running pace slightly to the estimated beat when reliable. A controller follows the playback
+clock with a decorative pulse. Reduced motion keeps the camera still and updates the signs.
+
 ## Boundary
 
 The platform owns everything that is the same for every visualization; a visualization owns what it
@@ -45,9 +53,19 @@ FurumiViz.register({
 Add the scene under `templates/player/viz/`, serve its script together with the engine as a same-origin
 asset, and add its id, translated names and URL to the catalog in `templates/player/viz_scripts.html`.
 Include the asset in the offline worker's player assets. The switcher reads only the catalog.
-Selecting a scene loads its bundle in a fresh iframe and draws onto the host canvas. Changing scenes,
+Selecting a scene loads its bundle in a fresh iframe and creates a new host canvas. Changing scenes,
 returning to lyrics or closing the dialog disconnects the analyser, cancels the frame loop and
 disposes the iframe. The player owns the media element's audio output across these transitions.
+
+WebGL scenes create the renderer in `create(env)` and return its context as `scene.gl`.
+The runner passes this context to `frame`, caps the drawing buffer at 0.95 megapixels on
+coarse pointers and 1.8 megapixels elsewhere, and puts the debug HUD on a separate canvas.
+Maze batches two reusable sections into at most two draws plus a transition pass. The player
+returns to Lyrics if WebGL is unavailable or the context is lost.
+
+The Maze bundle includes the local OGL 1.0.11 subset in `src/player/vendor` (Unlicense).
+To regenerate it, bundle `export { Renderer, Program, Texture, Geometry } from 'ogl';` with
+esbuild 0.27.3 using `--bundle --minify --format=iife --global-name=OGL --target=es2019`.
 
 ## Frame input
 
@@ -102,4 +120,6 @@ python3 tests/visualizer-demo/serve.py        # http://localhost:8765/?vizdebug=
 ```
 
 The stand serves the real rendered player page with a mock API, a synthesized 124 BPM track, a generated
-cover and timed lyrics. "Own audio" plays any local file instead.
+cover and timed lyrics. Open [Maze](http://localhost:8765/?view=viz:maze) and press **Start demo**.
+The next-track button switches to a second arrangement without lyrics or cover art.
+**Own audio** plays a local file instead.
